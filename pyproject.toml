@@ -3,7 +3,7 @@ name = "appcr-to-helmrelease-converter"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
-    "pyyaml==6.0.3",
+    "pyyaml==6.0.4",
     "click==8.5.1",
     "kubernetes==35.0.0",
     "rich==15.0.0",
