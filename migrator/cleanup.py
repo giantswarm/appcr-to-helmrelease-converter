@@ -99,6 +99,7 @@ def _wrapped_source_failures(api: client.CustomObjectsApi, owner: dict, required
     meta = owner.get("metadata", {})
     name, namespace = meta.get("name", ""), meta.get("namespace", "")
     failures = []
+    rsip = None
     for kind, plural in (("ResourceSetInputProvider", "resourcesetinputproviders"), ("ResourceSet", "resourcesets")):
         try:
             obj = api.get_namespaced_custom_object(
@@ -110,12 +111,16 @@ def _wrapped_source_failures(api: client.CustomObjectsApi, owner: dict, required
             elif required:
                 failures.append(f"{kind} {namespace}/{name} not found — {required}")
             continue
+        if plural == "resourcesetinputproviders":
+            rsip = obj
         failures += _ready_failures(kind, namespace, name, obj)
         if is_flux_managed(owner) and not is_flux_managed(obj):
             failures.append(
                 f"{kind} {namespace}/{name}: missing {_FLUX_NAME_LABEL}/{_FLUX_NS_LABEL} labels — "
                 f"gitops has not adopted this {kind} yet; commit the generated Flux resources first"
             )
+    if rsip is not None:
+        failures += _served_tag_failures(api, namespace, name, rsip)
     return failures
 
 
@@ -144,6 +149,24 @@ def verify_wrapped_source(api: client.CustomObjectsApi, oci_repository: dict) ->
             f"{ks_namespace}/{ks_name} — remove it from your gitops repository and let Flux reconcile"
         )
     return failures
+
+
+def _served_tag_failures(api: client.CustomObjectsApi, namespace: str, name: str, rsip: dict) -> list[str]:
+    """The RSIP must export the tag the OCIRepository serves, else the next window changes the version."""
+    try:
+        source = api.get_namespaced_custom_object(
+            group="source.toolkit.fluxcd.io", version="v1", namespace=namespace, plural="ocirepositories", name=name,
+        )
+    except ApiException as e:
+        if e.status == 404:
+            return [f"OCIRepository {namespace}/{name} not found"]
+        return [f"failed to fetch OCIRepository {namespace}/{name}: {_api_message(e)}"]
+    served = ((source.get("status") or {}).get("artifact") or {}).get("revision", "").split("@")[0]
+    exported = [i.get("tag") for i in (rsip.get("status") or {}).get("exportedInputs") or []]
+    if exported == [served]:
+        return []
+    return [f"ResourceSetInputProvider {namespace}/{name} exports {exported or 'nothing'}, "
+            f"but OCIRepository {namespace}/{name} serves {served or 'nothing'}"]
 
 
 def flux_cleanup_message(app: dict, context: str | None = None) -> str:

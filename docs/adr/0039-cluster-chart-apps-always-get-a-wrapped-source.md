@@ -32,6 +32,8 @@ OCIRepository and the HelmRelease all carry it.
 - For other apps, a missing one is not checked.
 - An RSIP or a ResourceSet that exists must be `Ready`.
 - For a Flux-managed app, both must carry Flux's kustomize labels.
+- The RSIP must export exactly the tag that the OCIRepository named like the
+  app serves. Otherwise the next schedule window changes the version.
 
 ## Consequences
 

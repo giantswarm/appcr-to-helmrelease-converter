@@ -1216,6 +1216,7 @@ _WRAPPED_CLUSTER_STATUS = {
     "conditions": [{"type": "Ready", "status": "True", "reason": "InstallSucceeded"}],
     "exportedInputs": [{"id": "1", "tag": "34.0.0"}],
     "artifact": {"revision": "34.0.0@sha256:abc"},
+    "lastAttemptedRevision": "34.0.0",
 }
 
 
@@ -1595,12 +1596,24 @@ class TestScheduleFlag:
         "0 8 * * 1-5;3m59s",
         "0 8 * * 1-5;8 hours",
         "0 8 * * 1-5;8h;Mars/Olympus",
+        "60 8 * * 1-5;8h",
+        "0 24 * * 1-5;8h",
+        "0 8 0 * *;8h",
+        "0 8 * 13 *;8h",
+        "0 8 * * 8;8h",
+        "*/0 8 * * *;8h",
+        "0 17-8 * * *;8h",
+        "0 8 * * FOO;8h",
     ])
     def test_bad_schedule_is_a_usage_error(self, schedule):
         result = self._run("--dry-run", "--schedule", schedule)
         assert result.exit_code == 2
         assert "--schedule" in result.output
         assert schedule in result.output
+
+    def test_schedule_accepts_ranges_lists_steps_and_names(self, tmp_path):
+        result = self._run("--dry-run", "--schedule", "*/15 8-17/2 1,15 JAN-DEC MON-FRI;8h")
+        assert result.exit_code == 0, result.output
 
     def test_schedule_on_a_helm_repository_app_is_an_error(self):
         helm_catalog = {**_CATALOG_DICT, "spec": {"repositories": [{"type": "helm", "URL": "https://charts.example.io"}]}}
@@ -1621,7 +1634,7 @@ def _live_objects(exported_tag="1.2.3", rset_ready=True):
         "resourcesets": {"status": {"conditions": _READY if rset_ready else [
             {"type": "Ready", "status": "False", "reason": "Progressing"}]}},
         "ocirepositories": {"status": {"conditions": _READY, "artifact": {"revision": "1.2.3@sha256:abc"}}},
-        "helmreleases": {"status": {"conditions": _READY}},
+        "helmreleases": {"status": {"conditions": _READY, "lastAttemptedRevision": "1.2.3"}},
     }
 
 
@@ -1692,6 +1705,13 @@ class TestLiveWrappedSource:
         assert result.exit_code == 1
         assert "serves revision 1.2.4@sha256:def, expected 1.2.3" in result.output
 
+    def test_upgraded_helm_release_fails(self):
+        objects = _live_objects()
+        objects["helmreleases"]["status"]["lastAttemptedRevision"] = "1.2.4"
+        result, _ = self._run(self._api(objects))
+        assert result.exit_code == 1
+        assert "HelmRelease giantswarm/my-app: attempted chart 1.2.4, expected 1.2.3" in result.output
+
     def test_applies_rsip_then_resourceset_after_the_helm_release(self):
         api = self._api(_live_objects())
         result, paths = self._run(api)
@@ -1760,14 +1780,18 @@ class TestCleanupWrappedSource:
         return {
             "apps": app,
             "helmreleases": {"metadata": dict(meta), "spec": {}, "status": {"conditions": _READY}},
-            "resourcesetinputproviders": {"metadata": dict(meta), "status": {"conditions": _READY}},
+            "resourcesetinputproviders": {"metadata": dict(meta), "status": {
+                "conditions": _READY, "exportedInputs": [{"id": "48955639", "tag": "1.2.3"}]}},
             "resourcesets": {"metadata": dict(meta), "status": {"conditions": _READY}},
+            "ocirepositories": {"status": {"conditions": _READY, "artifact": {"revision": "1.2.3@sha256:abc"}}},
         }
 
-    def _run(self, app, objects):
+    def _run(self, app, objects, forbidden=None):
         api = MagicMock()
 
         def get(**kw):
+            if kw["plural"] == forbidden:
+                raise ApiException(status=403, reason="Forbidden")
             if kw["plural"] not in objects:
                 raise ApiException(status=404)
             return objects[kw["plural"]]
@@ -1802,6 +1826,28 @@ class TestCleanupWrappedSource:
         assert result.exit_code == 1
         assert "❌ ResourceSet org-acme/mycluster: Ready condition is not True (ReconciliationFailed; denied)" \
             in result.output
+
+    def test_rsip_that_exports_another_tag_than_the_source_serves_fails(self):
+        objects = self._objects(_CLUSTER_APP)
+        objects["resourcesetinputproviders"]["status"]["exportedInputs"] = [{"id": "1", "tag": "1.2.4"}]
+        result = self._run(_CLUSTER_APP, objects)
+        assert result.exit_code == 1
+        assert "❌ ResourceSetInputProvider org-acme/mycluster exports ['1.2.4'], " \
+            "but OCIRepository org-acme/mycluster serves 1.2.3" in result.output
+
+    def test_missing_ocirepository_fails(self):
+        objects = self._objects(_CLUSTER_APP)
+        del objects["ocirepositories"]
+        result = self._run(_CLUSTER_APP, objects)
+        assert result.exit_code == 1
+        assert "❌ OCIRepository org-acme/mycluster not found" in result.output
+
+    def test_ocirepository_read_error_fails(self):
+        objects = self._objects(_CLUSTER_APP)
+        objects["ocirepositories"] = None
+        result = self._run(_CLUSTER_APP, objects, forbidden="ocirepositories")
+        assert result.exit_code == 1
+        assert "❌ failed to fetch OCIRepository org-acme/mycluster: Forbidden" in result.output
 
     def test_flux_managed_wrapped_source_must_be_adopted_by_gitops(self):
         objects = self._objects(_CLUSTER_APP_FLUX, labels=_FLUX_LABELS)
