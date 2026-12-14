@@ -131,6 +131,8 @@ _DEPENDS_ON_ANNOTATION = "app-operator.giantswarm.io/depends-on"
 
 _ANNOTATION_BLOCKLIST = {
     _DEPENDS_ON_ANNOTATION,
+    "app-operator.giantswarm.io/cordon-reason",
+    "app-operator.giantswarm.io/cordon-until",
     "app-operator.giantswarm.io/depends-on-helmrelease",
     "app-operator.giantswarm.io/latest-configmap-version",
     "app-operator.giantswarm.io/latest-secret-version",

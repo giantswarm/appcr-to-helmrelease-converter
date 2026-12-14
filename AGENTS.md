@@ -193,6 +193,8 @@ Ad-hoc `click.echo(..., err=True)` warnings (e.g. for `namespaceConfig`) should 
 
 **30. Cluster chart install retries and the prevent-deletion label in `cleanup`** ✓ _Implemented: see ADR 0035._ For a Release chart app, `_build_helm_release_common()` emits install remediation with only `remediateLastFailure: false` (no `retries`), as a retried install uninstalls the release first, which deletes the workload cluster; the pure `is_release_chart_app(app)` in `converter/release_chart.py` decides it from the substituted `spec.name`. `cleanup`'s `_remove_finalizer_and_delete()` sets `giantswarm.io/prevent-deletion` to `null` in the finalizer patch, for the Chart CR and the App CR, so Kyverno doesn't refuse the delete of a labelled App CR; `flux_cleanup_message()`'s manual fallback does the same.
 
+**31. Refuse an App CR with an active cordon** ✓ _Implemented: see ADR 0036._ `preflight.check_cordon` (in `_CHECKS`) is a `PreflightError` when `app-operator.giantswarm.io/cordon-until` is in the future or is not an RFC3339 time with a time zone (`datetime.fromisoformat`); an expired cordon passes, and no flag skips the check. `cordon-until` and `cordon-reason` are in `_ANNOTATION_BLOCKLIST`. First slice of the wrapped source work: `converter/wrapped_source.py` `wrap_source(oci_repository, service_account, schedules)` is a pure builder that turns a converted OCIRepository into a ResourceSetInputProvider (`OCIArtifactTag`, exact `filter.semver` or the source's `ref.semver`/`semverFilter`, day-0 `requestedAt`/`forceAt`, optional `spec.schedule`) and a ResourceSet that renders the OCIRepository at `<< inputs.tag | quote >>`. No command calls it yet.
+
 ## Dev setup
 
 ```bash

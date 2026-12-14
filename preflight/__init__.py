@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from converter import catalog_has_oci
 from converter.release_chart import (
     RELEASE_CHART_REGISTRY_HOST,
@@ -208,6 +210,29 @@ def check_registry_override(app: dict, catalog: dict, registry_override: str | N
     return []
 
 
+_CORDON_UNTIL = "app-operator.giantswarm.io/cordon-until"
+
+
+def check_cordon(app: dict, catalog: dict) -> list[PreflightIssue]:
+    until = ((app.get("metadata") or {}).get("annotations") or {}).get(_CORDON_UNTIL)
+    if until is None:
+        return []
+    try:
+        expiry = datetime.fromisoformat(until)
+    except ValueError:
+        expiry = None
+    if expiry is None or expiry.tzinfo is None:
+        return [PreflightError(
+            f'{_CORDON_UNTIL} is "{until}", which is not an RFC3339 time: fix or remove the annotation first'
+        )]
+    if expiry <= datetime.now(timezone.utc):
+        return []
+    return [PreflightError(
+        f'{_CORDON_UNTIL} is "{until}": someone froze this app on purpose. Migrate it after the cordon '
+        "expires, or remove the annotation first"
+    )]
+
+
 def check_app_status(app: dict, ignore_app_status: bool = False) -> list[PreflightIssue]:
     status = app.get("status") or {}
     release_status = (status.get("release") or {}).get("status")
@@ -312,6 +337,7 @@ _CHECKS = [
     check_multiple_helm_repos,
     check_oci_fallback,
     check_flux_managed,
+    check_cordon,
 ]
 
 _REFS_CHECKS = [
