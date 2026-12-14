@@ -1530,7 +1530,7 @@ class TestCordonPreflight:
         assert result.exit_code == 0
         assert "No issues found" in result.output
 
-    def test_non_rfc3339_cordon_blocks_migration(self):
+    def test_non_rfc3339_cordon_blocks_migration(self) -> None:
         until = "20200101T010000+0000"
         result = self._run(_cordoned_app(until))
         assert result.exit_code == 1
@@ -1652,11 +1652,19 @@ class TestLiveWrappedSource:
         api.delete_namespaced_custom_object.side_effect = lambda **kw: objects.pop(kw["plural"], None)
         return api
 
-    def test_wrong_exported_tag_fails_and_reverts_resourceset_before_rsip(self):
+    def test_wrong_exported_tag_removes_only_the_provider(self):
         api = self._api(_live_objects(exported_tag="1.2.4"))
         result, _ = self._run(api)
         assert result.exit_code == 1
         assert "exports ['1.2.4'], expected [1.2.3]" in result.output
+        deleted = [c.kwargs["plural"] for c in api.delete_namespaced_custom_object.call_args_list]
+        assert "resourcesets" not in deleted
+        assert "resourcesetinputproviders" in deleted
+
+    def test_monitor_failure_reverts_resourceset_before_rsip(self) -> None:
+        api = self._api(_live_objects(rset_ready=False))
+        result, _ = self._run(api)
+        assert result.exit_code == 1
         mc = api.mock_calls
         deletes = [c.kwargs["plural"] for c in api.delete_namespaced_custom_object.call_args_list]
         assert deletes[:2] == ["resourcesets", "resourcesetinputproviders"]
@@ -1685,13 +1693,16 @@ class TestLiveWrappedSource:
         assert "serves revision 1.2.4@sha256:def, expected 1.2.3" in result.output
 
     def test_applies_rsip_then_resourceset_after_the_helm_release(self):
-        result, paths = self._run(self._api(_live_objects()))
+        api = self._api(_live_objects())
+        result, paths = self._run(api)
         assert result.exit_code == 0, result.output
         assert [p.rsplit("/", 2)[1] for p in paths] == [
-            "ocirepositories", "helmreleases", "resourcesetinputproviders", "resourcesets"]
+            "ocirepositories", "helmreleases"]
+        assert [c.kwargs["plural"] for c in api.create_namespaced_custom_object.call_args_list] == [
+            "resourcesetinputproviders", "resourcesets"]
 
     def test_stuck_resourceset_keeps_the_rsip(self):
-        api = self._api(_live_objects(exported_tag="1.2.4"))
+        api = self._api(_live_objects(rset_ready=False))
         api.delete_namespaced_custom_object.side_effect = None  # a finalizer holds every object
         result, _ = self._run(api)
         assert result.exit_code == 1
@@ -1700,7 +1711,7 @@ class TestLiveWrappedSource:
         assert "resourcesetinputproviders" not in deleted
 
     def test_resourceset_delete_error_keeps_the_rsip(self):
-        api = self._api(_live_objects(exported_tag="1.2.4"))
+        api = self._api(_live_objects(rset_ready=False))
 
         def delete(**kw):
             if kw["plural"] == "resourcesets":

@@ -723,7 +723,7 @@ def wrap_source_cmd(name, namespace, context, dry_run, output_file, assume_yes, 
     _section(f"Wrap {namespace}/{name}")
     _run_steps_or_exit(migrator.MigrationRunner(), [
         migrator.DisableFluxReconcileSource(api, oci_repository),
-        migrator.ApplyWrappedSource(api, wrapped, tag),
+        migrator.ApplyWrappedSource(api, wrapped, tag, original_source=oci_repository),
         migrator.MonitorWrappedSource(api, wrapped, source, referrers, tag),
     ], assume_yes)
 

@@ -2,12 +2,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from kubernetes import client
-
-from preflight import check_schedules
 from kubernetes.client.exceptions import ApiException
 from kubernetes.config.config_exception import ConfigException
 
 from fetcher import FetchError, FetchResult, fetch
+from preflight import check_schedules
 
 
 APP_DICT = {
@@ -492,7 +491,7 @@ class TestFetchFluxOperatorCrds:
              patch("kubernetes.client.ApiextensionsV1Api", return_value=ext_api):
             return fetch("my-app", "giantswarm", None, None, flux_operator_crds=flux_operator_crds), ext_api
 
-    def test_typed_crd_passes_schedule_preflight(self):
+    def test_typed_crd_passes_schedule_preflight(self) -> None:
         schema = client.V1CustomResourceValidation(
             open_apiv3_schema=client.V1JSONSchemaProps(
                 properties={"spec": client.V1JSONSchemaProps(properties={"schedule": client.V1JSONSchemaProps()})}

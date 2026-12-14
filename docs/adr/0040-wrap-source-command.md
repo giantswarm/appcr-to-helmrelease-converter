@@ -33,12 +33,13 @@ OCIRepository. It runs the same wrap steps as `migrate`:
 3. `DisableFluxReconcileSource` labels a Flux-managed OCIRepository
    `kustomize.toolkit.fluxcd.io/reconcile: disabled`, so that the gitops
    change cannot delete it during the swap.
-4. `ApplyWrappedSource` applies the RSIP and waits until it exports exactly
-   the tag that the source serves now. Only then it applies the ResourceSet,
+4. `ApplyWrappedSource` creates the RSIP and waits until it exports exactly
+   the tag that the source serves now. Only then it creates the ResourceSet,
    which adopts the live OCIRepository by server-side apply. If the RSIP
    exports another tag, the step removes the RSIP and fails. Thus no version
    changes, and the converter needs no registry client. `migrate` uses the
-   same wait.
+   same wait. Both commands require create permission for both objects.
+   A name conflict stops the operation and leaves the existing object alone.
 5. `MonitorWrappedSource` checks the chain for every HelmRelease that
    references the source.
 
@@ -51,6 +52,7 @@ of its Kustomization.
 ## Consequences
 
 - A failed live wrap reverts in LIFO order. The OCIRepository and the
-  HelmReleases stay as they were.
+  HelmReleases stay as they were. After the ResourceSet disappears, the
+  converter restores the original semver range and tag filter.
 - A source with provider `aws`, `azure` or `gcp` cannot be wrapped: an
   `OCIArtifactTag` RSIP has no such provider.
