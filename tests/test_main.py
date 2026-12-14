@@ -1485,6 +1485,12 @@ class TestCordonPreflight:
         assert result.exit_code == 0
         assert "No issues found" in result.output
 
+    def test_non_rfc3339_cordon_blocks_migration(self):
+        until = "20200101T010000+0000"
+        result = self._run(_cordoned_app(until))
+        assert result.exit_code == 1
+        assert "not an RFC3339 time" in result.output
+
     def test_unparseable_cordon_is_an_error(self):
         result = self._run(_cordoned_app("next tuesday"))
         assert result.exit_code == 1
