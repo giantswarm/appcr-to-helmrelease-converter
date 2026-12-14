@@ -76,7 +76,9 @@ def verify_migration(api: client.CustomObjectsApi, app: dict) -> list[str]:
                 f"Flux will re-apply the App CR after deletion"
             )
 
-    failures += _wrapped_source_failures(api, app)
+    failures += _wrapped_source_failures(
+        api, app, "a cluster chart app needs a wrapped source" if cluster_chart_provider(app) else None,
+    )
     return failures
 
 
@@ -92,11 +94,10 @@ def _ready_failures(kind: str, namespace: str, name: str, obj: dict) -> list[str
     return []
 
 
-def _wrapped_source_failures(api: client.CustomObjectsApi, app: dict) -> list[str]:
-    """The RSIP and ResourceSet named like the app: required for a cluster chart app (ADR 0039)."""
-    meta = app.get("metadata", {})
+def _wrapped_source_failures(api: client.CustomObjectsApi, owner: dict, required: str | None) -> list[str]:
+    """The RSIP and ResourceSet named like the owner; `required` says why they must exist (ADR 0039)."""
+    meta = owner.get("metadata", {})
     name, namespace = meta.get("name", ""), meta.get("namespace", "")
-    required = cluster_chart_provider(app) is not None
     failures = []
     for kind, plural in (("ResourceSetInputProvider", "resourcesetinputproviders"), ("ResourceSet", "resourcesets")):
         try:
@@ -107,14 +108,41 @@ def _wrapped_source_failures(api: client.CustomObjectsApi, app: dict) -> list[st
             if e.status != 404:
                 failures.append(f"failed to fetch {kind} {namespace}/{name}: {_api_message(e)}")
             elif required:
-                failures.append(f"{kind} {namespace}/{name} not found — a cluster chart app needs a wrapped source")
+                failures.append(f"{kind} {namespace}/{name} not found — {required}")
             continue
         failures += _ready_failures(kind, namespace, name, obj)
-        if is_flux_managed(app) and not is_flux_managed(obj):
+        if is_flux_managed(owner) and not is_flux_managed(obj):
             failures.append(
                 f"{kind} {namespace}/{name}: missing {_FLUX_NAME_LABEL}/{_FLUX_NS_LABEL} labels — "
                 f"gitops has not adopted this {kind} yet; commit the generated Flux resources first"
             )
+    return failures
+
+
+def verify_wrapped_source(api: client.CustomObjectsApi, oci_repository: dict) -> list[str]:
+    """After `wrap-source`: the wrapped source is ready and git no longer holds the OCIRepository (ADR 0040)."""
+    failures = _wrapped_source_failures(api, oci_repository, "run wrap-source without --check first")
+    meta = oci_repository["metadata"]
+    labels = meta.get("labels") or {}
+    if not is_flux_managed(oci_repository):
+        return failures
+    ks_name, ks_namespace = labels[_FLUX_NAME_LABEL], labels[_FLUX_NS_LABEL]
+    try:
+        kustomization = api.get_namespaced_custom_object(
+            group="kustomize.toolkit.fluxcd.io", version="v1", namespace=ks_namespace,
+            plural="kustomizations", name=ks_name,
+        )
+    except ApiException as e:
+        if e.status != 404:
+            failures.append(f"failed to fetch Kustomization {ks_namespace}/{ks_name}: {_api_message(e)}")
+        return failures
+    entry = f"{meta['namespace']}_{meta['name']}_source.toolkit.fluxcd.io_OCIRepository"
+    entries = ((kustomization.get("status") or {}).get("inventory") or {}).get("entries") or []
+    if any(x.get("id") == entry for x in entries):
+        failures.append(
+            f"OCIRepository {meta['namespace']}/{meta['name']} is still in the inventory of Kustomization "
+            f"{ks_namespace}/{ks_name} — remove it from your gitops repository and let Flux reconcile"
+        )
     return failures
 
 

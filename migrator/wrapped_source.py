@@ -39,12 +39,55 @@ def _condition(obj: dict, ctype: str) -> dict:
     return {}
 
 
-class ApplyWrappedSource(ApplyFluxResources):
-    """Server-side applies the RSIP, then the ResourceSet that adopts the live OCIRepository."""
+def _exports_tag(tag: str, obj: dict) -> str | None:
+    exported = [i.get("tag") for i in (obj.get("status") or {}).get("exportedInputs") or []]
+    if exported == [tag]:
+        return None
+    return f"exports {exported or 'nothing'}, expected [{tag}]"
 
-    def __init__(self, api: client.CustomObjectsApi, wrapped: list):
+
+def _wait_for(api: client.CustomObjectsApi, doc: dict, check) -> None:
+    kind, group, version, plural, ns, name = _ref(doc)
+    problem = "not checked"
+    for _ in range(int(_POLL_TIMEOUT_S / _POLL_INTERVAL_S)):
+        try:
+            obj = api.get_namespaced_custom_object(
+                group=group, version=version, namespace=ns, plural=plural, name=name,
+            )
+        except ApiException as e:
+            raise MigratorError(f"failed to get {kind} {ns}/{name}: {_api_message(e)}") from e
+        stalled = _condition(obj, "Stalled")
+        if stalled.get("status") == "True":
+            raise MigratorError(f"{kind} {ns}/{name} stalled: {stalled.get('message', stalled.get('reason', 'unknown'))}")
+        ready = _condition(obj, "Ready")
+        problem = check(obj) if ready.get("status") == "True" else ready.get("message", "not ready")
+        if problem is None:
+            return
+        time.sleep(_POLL_INTERVAL_S)
+    raise MigratorError(f"timed out waiting for {kind} {ns}/{name}: {problem}")
+
+
+class ApplyWrappedSource(ApplyFluxResources):
+    """Server-side applies the RSIP and, once it exports the served tag, the ResourceSet that adopts
+    the live OCIRepository: a range that selects another tag stops here, before any version change."""
+
+    def __init__(self, api: client.CustomObjectsApi, wrapped: list, tag: str):
         super().__init__(api, wrapped)
         self._rsip, self._rset = wrapped
+        self._tag = tag
+
+    def apply(self) -> None:
+        self._apply_resource(self._rsip)
+        try:
+            _wait_for(self._api, self._rsip, lambda obj: _exports_tag(self._tag, obj))
+            self._apply_resource(self._rset)
+        except MigratorError as e:
+            # The runner stacks only a step that succeeded, so this step removes what it applied.
+            try:
+                self.revert()
+            except MigratorError as revert_err:
+                raise MigratorError(f"{e}; removing the applied objects also failed: {revert_err}") from e
+            raise
 
     @property
     def description(self) -> str:
@@ -96,7 +139,7 @@ class MonitorWrappedSource(MigrationStep):
         self._console = console
         rsip, rset = wrapped
         self._chain = [
-            (rsip, self._exports_tag),
+            (rsip, lambda obj: _exports_tag(tag, obj)),
             (rset, lambda obj: None),
             (oci_repository, self._serves_tag),
             *[(hr, lambda obj: None) for hr in helm_releases],
@@ -106,12 +149,6 @@ class MonitorWrappedSource(MigrationStep):
     def description(self) -> str:
         return f"Monitor the wrapped source at {self._tag}"
 
-    def _exports_tag(self, obj: dict) -> str | None:
-        exported = [i.get("tag") for i in (obj.get("status") or {}).get("exportedInputs") or []]
-        if exported == [self._tag]:
-            return None
-        return f"exports {exported or 'nothing'}, expected [{self._tag}]"
-
     def _serves_tag(self, obj: dict) -> str | None:
         revision = ((obj.get("status") or {}).get("artifact") or {}).get("revision", "")
         if revision.startswith(f"{self._tag}@"):
@@ -120,27 +157,7 @@ class MonitorWrappedSource(MigrationStep):
 
     def apply(self) -> None:
         for doc, check in self._chain:
-            self._wait(doc, check)
-
-    def _wait(self, doc: dict, check) -> None:
-        kind, group, version, plural, ns, name = _ref(doc)
-        problem = "not checked"
-        for _ in range(int(_POLL_TIMEOUT_S / _POLL_INTERVAL_S)):
-            try:
-                obj = self._api.get_namespaced_custom_object(
-                    group=group, version=version, namespace=ns, plural=plural, name=name,
-                )
-            except ApiException as e:
-                raise MigratorError(f"failed to get {kind} {ns}/{name}: {_api_message(e)}") from e
-            stalled = _condition(obj, "Stalled")
-            if stalled.get("status") == "True":
-                raise MigratorError(f"{kind} {ns}/{name} stalled: {stalled.get('message', stalled.get('reason', 'unknown'))}")
-            ready = _condition(obj, "Ready")
-            problem = check(obj) if ready.get("status") == "True" else ready.get("message", "not ready")
-            if problem is None:
-                return
-            time.sleep(_POLL_INTERVAL_S)
-        raise MigratorError(f"timed out waiting for {kind} {ns}/{name}: {problem}")
+            _wait_for(self._api, doc, check)
 
     def revert(self) -> None:
         pass

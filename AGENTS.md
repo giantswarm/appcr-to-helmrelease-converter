@@ -201,6 +201,8 @@ Ad-hoc `click.echo(..., err=True)` warnings (e.g. for `namespaceConfig`) should 
 
 **34. Cluster chart apps always get a wrapped source** ✓ _Implemented: see ADR 0039._ `migrate` wraps the OCIRepository of every Cluster chart app, with or without `--schedule`; the fetcher reads the Flux Operator CRDs and preflight checks them. The prevent-deletion label reaches all four objects. `cleanup` (`verify_migration`) also checks the RSIP and the ResourceSet: required for a Cluster chart app, checked when present for other apps.
 
+**35. `wrap-source` command** ✓ _Implemented: see ADR 0040._ `wrap-source --name --namespace` wraps an existing OCIRepository. Preflight `check_wrappable`: `ref.tag` or `ref.semver` (no digest), provider `generic`, a ready artifact, at least one HelmRelease with `spec.chartRef` to it, one shared `serviceAccountName`. Steps: `DisableFluxReconcileSource` (subclass of `DisableFluxReconcileApp`), `ApplyWrappedSource(api, wrapped, tag)` (applies the RSIP, waits for `exportedInputs == [tag]`, then applies the ResourceSet; on failure removes what it applied; `migrate` uses the same wait), `MonitorWrappedSource` over all referrers. `--check` runs `verify_wrapped_source`: RSIP and ResourceSet Ready and kustomize-labelled, OCIRepository not in its Kustomization inventory. `migrate` and `wrap-source` share `_run_steps_or_exit`.
+
 ## Dev setup
 
 ```bash
