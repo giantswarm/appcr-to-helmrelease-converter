@@ -68,7 +68,8 @@ def _fetch_flux_operator_crds() -> dict:
     crds = {}
     for name in FLUX_OPERATOR_CRDS:
         try:
-            crds[name] = ext_api.read_custom_resource_definition(name).to_dict()
+            crd = ext_api.read_custom_resource_definition(name)
+            crds[name] = ext_api.api_client.sanitize_for_serialization(crd)
         except ApiException as e:
             if e.status != 404:
                 raise FetchError(f"failed to fetch CRD {name}: {_api_message(e)}") from e
