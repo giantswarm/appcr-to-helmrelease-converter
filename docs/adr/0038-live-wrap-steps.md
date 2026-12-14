@@ -23,7 +23,9 @@ same `MigrationRunner` stack:
 2. `MonitorWrappedSource` waits, in this order, for: the RSIP to be Ready and
    to export exactly the App CR version; the ResourceSet to be Ready; the
    OCIRepository to be Ready and to serve that version; the HelmRelease to be
-   Ready. A `Stalled=True` condition or an API error fails at once.
+   Ready with `status.lastAttemptedRevision` still at that chart version. A
+   `Stalled=True` condition, another attempted chart version or an API error
+   fails at once.
 
 The revert of `ApplyWrappedSource` sets `fluxcd.controlplane.io/reconcile:
 disabled` on the ResourceSet, removes its prevent-deletion label, deletes it

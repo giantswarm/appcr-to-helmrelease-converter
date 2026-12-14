@@ -1602,7 +1602,7 @@ def _live_objects(exported_tag="1.2.3", rset_ready=True):
         "resourcesets": {"status": {"conditions": _READY if rset_ready else [
             {"type": "Ready", "status": "False", "reason": "Progressing"}]}},
         "ocirepositories": {"status": {"conditions": _READY, "artifact": {"revision": "1.2.3@sha256:abc"}}},
-        "helmreleases": {"status": {"conditions": _READY}},
+        "helmreleases": {"status": {"conditions": _READY, "lastAttemptedRevision": "1.2.3"}},
     }
 
 
@@ -1664,6 +1664,13 @@ class TestLiveWrappedSource:
         result, _ = self._run(self._api(objects))
         assert result.exit_code == 1
         assert "serves revision 1.2.4@sha256:def, expected 1.2.3" in result.output
+
+    def test_upgraded_helm_release_fails(self):
+        objects = _live_objects()
+        objects["helmreleases"]["status"]["lastAttemptedRevision"] = "1.2.4"
+        result, _ = self._run(self._api(objects))
+        assert result.exit_code == 1
+        assert "HelmRelease giantswarm/my-app: attempted chart 1.2.4, expected 1.2.3" in result.output
 
     def test_applies_rsip_then_resourceset_after_the_helm_release(self):
         result, paths = self._run(self._api(_live_objects()))
