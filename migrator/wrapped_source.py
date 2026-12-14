@@ -180,12 +180,27 @@ class MonitorWrappedSource(MigrationStep):
             (rsip, lambda obj: _exports_tag(tag, obj)),
             (rset, lambda obj: None),
             (oci_repository, self._serves_tag),
-            *[(hr, lambda obj: None) for hr in helm_releases],
+            *[(hr, self._not_upgraded(hr)) for hr in helm_releases],
         ]
 
     @property
     def description(self) -> str:
         return f"Monitor the wrapped source at {self._tag}"
+
+    def _not_upgraded(self, hr: dict):
+        """The chart the HelmRelease ran before the wrap; a fresh one from convert() runs the tag."""
+        meta = hr.get("metadata", {})
+        expected = (hr.get("status") or {}).get("lastAttemptedRevision") or self._tag.replace("_", "+")
+
+        def check(obj: dict) -> None:
+            attempted = (obj.get("status") or {}).get("lastAttemptedRevision")
+            if attempted != expected:
+                # An upgrade never goes back by itself: fail now, not at the timeout.
+                raise MigratorError(
+                    f"HelmRelease {meta.get('namespace')}/{meta.get('name')}: "
+                    f"attempted chart {attempted}, expected {expected}"
+                )
+        return check
 
     def _serves_tag(self, obj: dict) -> str | None:
         revision = ((obj.get("status") or {}).get("artifact") or {}).get("revision", "")

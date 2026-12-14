@@ -44,7 +44,7 @@ _HR = {
         "serviceAccountName": "automation",
         "chartRef": {"kind": "OCIRepository", "name": "my-app"},
     },
-    "status": {"conditions": _READY},
+    "status": {"conditions": _READY, "lastAttemptedRevision": "1.2.3"},
 }
 
 _OTHER_HR = {

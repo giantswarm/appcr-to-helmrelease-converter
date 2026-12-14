@@ -258,10 +258,38 @@ def _go_duration_seconds(value: str) -> float | None:
     return sum(float(n) * _GO_DURATION_SECONDS[unit] for n, unit in _GO_DURATION_PART.findall(value))
 
 
+_MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+_DAYS = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"]
+# (low, high, names) per field, as the standard cron parser of flux-operator reads them.
+_CRON_FIELDS = [(0, 59, []), (0, 23, []), (1, 31, []), (1, 12, _MONTHS), (0, 6, _DAYS)]
+
+
+def _cron_value(token: str, low: int, names: list) -> int | None:
+    if token.upper() in names:
+        return names.index(token.upper()) + low
+    return int(token) if token.isdigit() else None
+
+
+def _cron_field_ok(field: str, low: int, high: int, names: list) -> bool:
+    for part in field.split(","):
+        span, _, step = part.partition("/")
+        if step and not (step.isdigit() and int(step) > 0):
+            return False
+        if span in ("*", "?"):
+            continue
+        first, _, last = span.partition("-")
+        start, end = _cron_value(first, low, names), _cron_value(last or first, low, names)
+        if start is None or end is None or not low <= start <= end <= high:
+            return False
+    return True
+
+
 def _schedule_problem(cron: str, window: str, time_zone: str) -> str | None:
-    # shortcut: counts the cron fields only; flux-operator checks the values when it applies the RSIP.
-    if len(cron.split()) != 5:
+    fields = cron.split()
+    if len(fields) != 5:
         return "the cron expression needs 5 fields"
+    if not all(_cron_field_ok(f, *spec) for f, spec in zip(fields, _CRON_FIELDS)):
+        return "a cron field has a value out of range, e.g. minute 0-59, hour 0-23, day of week 0-6"
     seconds = _go_duration_seconds(window)
     if seconds is None or seconds < _MIN_WINDOW_SECONDS:
         return "the window must be a Go duration of at least 4m, e.g. 8h"
