@@ -197,6 +197,8 @@ Preflight needs `ref.tag` or `ref.semver`, provider `generic`, a ready artifact,
 
 Then remove the OCIRepository from your gitops repository and add the printed objects. After Flux reconciles, `--check` makes sure that the wrapped source is ready and that the Kustomization no longer holds the OCIRepository. See ADR 0040.
 
+To change the version range or the schedule windows of a wrapped source later, see [docs/wrapped-source-how-to.md](docs/wrapped-source-how-to.md).
+
 ## What gets generated
 
 Depending on the Catalog type:
