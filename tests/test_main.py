@@ -10,6 +10,18 @@ from migrator import MigratorError
 from main import cli
 
 
+def _crd(*spec_fields):
+    """A CustomResourceDefinition whose v1 schema has the given spec fields."""
+    return {"spec": {"versions": [{"name": "v1", "schema": {"openAPIV3Schema": {"properties": {
+        "spec": {"properties": {f: {} for f in spec_fields}}}}}}]}}
+
+
+_FLUX_OPERATOR_CRDS = {
+    "resourcesetinputproviders.fluxcd.controlplane.io": _crd("type", "url", "filter", "schedule"),
+    "resourcesets.fluxcd.controlplane.io": _crd("inputsFrom", "resources", "dependsOn"),
+}
+
+
 def _fetch_result(app=None, catalog=None, referenced_configs=None, dependency_helm_releases=None,
                   pull_secret=None):
     return FetchResult(
@@ -18,6 +30,7 @@ def _fetch_result(app=None, catalog=None, referenced_configs=None, dependency_he
         referenced_configs=referenced_configs or {},
         dependency_helm_releases=dependency_helm_releases or {},
         pull_secret=pull_secret,
+        flux_operator_crds=_FLUX_OPERATOR_CRDS,
     )
 
 
@@ -284,12 +297,12 @@ class TestMigrateCommand:
     def test_context_forwarded_to_fetcher(self):
         with patch("fetcher.fetch", return_value=_fetch_result()) as mock_fetch:
             self._run(self._args() + ["--context", "my-context"], input_text="n\n")
-        mock_fetch.assert_called_once_with("my-app", "giantswarm", "my-context", None)
+        mock_fetch.assert_called_once_with("my-app", "giantswarm", "my-context", None, flux_operator_crds=False)
 
     def test_no_context_passes_none_to_fetcher(self):
         with patch("fetcher.fetch", return_value=_fetch_result()) as mock_fetch:
             self._run(self._args(), input_text="n\n")
-        mock_fetch.assert_called_once_with("my-app", "giantswarm", None, None)
+        mock_fetch.assert_called_once_with("my-app", "giantswarm", None, None, flux_operator_crds=False)
 
     def test_section_headers_appear_in_output(self):
         with patch("fetcher.fetch", return_value=_fetch_result()):
@@ -857,7 +870,7 @@ class TestPullSecretFlag:
     def test_name_forwarded_to_fetcher(self):
         with patch("fetcher.fetch", return_value=_fetch_result(pull_secret=self._DOCKER_SECRET)) as mock_fetch:
             self._run(self._args() + ["--pull-secret", "regcred", "--dry-run"])
-        mock_fetch.assert_called_once_with("my-app", "giantswarm", None, "regcred")
+        mock_fetch.assert_called_once_with("my-app", "giantswarm", None, "regcred", flux_operator_crds=False)
 
     def test_secret_ref_appears_in_generated_source(self):
         with patch("fetcher.fetch", return_value=_fetch_result(pull_secret=self._DOCKER_SECRET)):
@@ -1493,10 +1506,28 @@ class TestCordonPreflight:
 
 
 class TestScheduleFlag:
-    def _run(self, *extra, app=None, catalog=None):
+    def _run(self, *extra, app=None, catalog=None, crds=_FLUX_OPERATOR_CRDS):
         args = ["migrate", "--name", "my-app", "--namespace", "giantswarm", *extra]
-        with patch("fetcher.fetch", return_value=_fetch_result(app=app, catalog=catalog)):
+        fetched = _fetch_result(app=app, catalog=catalog)
+        fetched.flux_operator_crds = crds
+        with patch("fetcher.fetch", return_value=fetched):
             return CliRunner().invoke(cli, args)
+
+    @pytest.mark.parametrize("crds, error", [
+        ({"resourcesets.fluxcd.controlplane.io": _FLUX_OPERATOR_CRDS["resourcesets.fluxcd.controlplane.io"]},
+         "CRD resourcesetinputproviders.fluxcd.controlplane.io not found"),
+        ({"resourcesetinputproviders.fluxcd.controlplane.io": _crd("type", "url", "filter", "schedule")},
+         "CRD resourcesets.fluxcd.controlplane.io not found"),
+        ({**_FLUX_OPERATOR_CRDS, "resourcesetinputproviders.fluxcd.controlplane.io": _crd("type", "url")},
+         "has no spec.schedule in version v1"),
+        ({**_FLUX_OPERATOR_CRDS, "resourcesetinputproviders.fluxcd.controlplane.io": {"spec": {"versions": [
+            {"name": "v1beta1", "schema": {}}]}}},
+         "has no spec.schedule in version v1"),
+    ])
+    def test_schedule_needs_the_flux_operator_crds(self, crds, error):
+        result = self._run("--dry-run", "--schedule", "0 8 * * 1-5;8h", crds=crds)
+        assert result.exit_code == 1
+        assert error in result.output
 
     def _gitops_docs(self, tmp_path, *schedules):
         out = tmp_path / "out.yaml"
@@ -1540,9 +1571,133 @@ class TestScheduleFlag:
         assert result.exit_code == 1
         assert "--schedule needs an OCI catalog" in result.output
 
-    def test_live_run_with_schedule_stops_before_any_change(self):
-        with patch("main._load_client_or_exit") as load_client:
-            result = self._run("--assume-yes", "--schedule", "0 8 * * 1-5;8h")
+
+
+_READY = [{"type": "Ready", "status": "True", "reason": "Succeeded"}]
+
+
+def _live_objects(exported_tag="1.2.3", rset_ready=True):
+    """Live objects the mocked API serves by plural, as the controllers report them."""
+    return {
+        "resourcesetinputproviders": {"status": {"conditions": _READY, "exportedInputs": [
+            {"id": "48955639", "tag": exported_tag, "digest": "sha256:abc"}]}},
+        "resourcesets": {"status": {"conditions": _READY if rset_ready else [
+            {"type": "Ready", "status": "False", "reason": "Progressing"}]}},
+        "ocirepositories": {"status": {"conditions": _READY, "artifact": {"revision": "1.2.3@sha256:abc"}}},
+        "helmreleases": {"status": {"conditions": _READY}},
+    }
+
+
+class TestLiveWrappedSource:
+    def _run(self, api, *extra, input_text="N\n"):
+        args = ["migrate", "--name", "my-app", "--namespace", "giantswarm", "--assume-yes",
+                "--schedule", "0 8 * * 1-5;8h", *extra]
+        with patch("fetcher.fetch", return_value=_fetch_result()), \
+             patch("migrator.load_client", return_value=api), \
+             patch("migrator.apply_flux_resources.DynamicClient") as dyn_cls, \
+             patch("migrator.monitor_helm_release.time.sleep"), \
+             patch("migrator.wrapped_source.time.sleep"):
+            result = CliRunner().invoke(cli, args, input=input_text)
+        return result, [c.args[1] for c in dyn_cls.return_value.request.call_args_list]
+
+    def _api(self, objects):
+        """A cluster that serves objects by plural; a delete removes them."""
+        api = MagicMock()
+        chart = {"metadata": {"name": "my-app", "annotations": {}}, "spec": {}}
+
+        def get(**kw):
+            if kw["plural"] == "charts":
+                return chart
+            if kw["plural"] not in objects:
+                raise ApiException(status=404)
+            return objects[kw["plural"]]
+        api.get_namespaced_custom_object.side_effect = get
+        api.delete_namespaced_custom_object.side_effect = lambda **kw: objects.pop(kw["plural"], None)
+        return api
+
+    def test_wrong_exported_tag_fails_and_reverts_resourceset_before_rsip(self):
+        api = self._api(_live_objects(exported_tag="1.2.4"))
+        result, _ = self._run(api)
         assert result.exit_code == 1
-        assert "--schedule works only with --dry-run" in result.output
-        load_client.assert_not_called()
+        assert "exports ['1.2.4'], expected [1.2.3]" in result.output
+        mc = api.mock_calls
+        deletes = [c.kwargs["plural"] for c in api.delete_namespaced_custom_object.call_args_list]
+        assert deletes[:2] == ["resourcesets", "resourcesetinputproviders"]
+        disable = api.patch_namespaced_custom_object.call_args_list
+        rset_patch = next(c.kwargs["body"] for c in disable if c.kwargs["plural"] == "resourcesets")
+        assert rset_patch["metadata"]["annotations"] == {"fluxcd.controlplane.io/reconcile": "disabled"}
+        assert rset_patch["metadata"]["labels"] == {"giantswarm.io/prevent-deletion": None}
+        assert mc.index(next(c for c in mc if c[0] == "delete_namespaced_custom_object"
+                             and c.kwargs["plural"] == "resourcesets")) < \
+            mc.index(next(c for c in mc if c[0] == "patch_namespaced_custom_object"
+                          and c.kwargs["plural"] == "resourcesetinputproviders"))
+
+    def test_stalled_resourceset_fails_fast(self):
+        objects = _live_objects()
+        objects["resourcesets"] = {"status": {"conditions": [
+            {"type": "Ready", "status": "False"}, {"type": "Stalled", "status": "True", "message": "denied by policy"}]}}
+        result, _ = self._run(self._api(objects))
+        assert result.exit_code == 1
+        assert "ResourceSet giantswarm/my-app stalled: denied by policy" in result.output
+
+    def test_ocirepository_at_another_revision_fails(self):
+        objects = _live_objects()
+        objects["ocirepositories"]["status"]["artifact"]["revision"] = "1.2.4@sha256:def"
+        result, _ = self._run(self._api(objects))
+        assert result.exit_code == 1
+        assert "serves revision 1.2.4@sha256:def, expected 1.2.3" in result.output
+
+    def test_applies_rsip_then_resourceset_after_the_helm_release(self):
+        result, paths = self._run(self._api(_live_objects()))
+        assert result.exit_code == 0, result.output
+        assert [p.rsplit("/", 2)[1] for p in paths] == [
+            "ocirepositories", "helmreleases", "resourcesetinputproviders", "resourcesets"]
+
+    def test_stuck_resourceset_keeps_the_rsip(self):
+        api = self._api(_live_objects(exported_tag="1.2.4"))
+        api.delete_namespaced_custom_object.side_effect = None  # a finalizer holds every object
+        result, _ = self._run(api)
+        assert result.exit_code == 1
+        assert "timed out waiting for ResourceSet giantswarm/my-app to be deleted" in result.output
+        deleted = [c.kwargs["plural"] for c in api.delete_namespaced_custom_object.call_args_list]
+        assert "resourcesetinputproviders" not in deleted
+
+    def test_resourceset_delete_error_keeps_the_rsip(self):
+        api = self._api(_live_objects(exported_tag="1.2.4"))
+
+        def delete(**kw):
+            if kw["plural"] == "resourcesets":
+                raise ApiException(status=403, reason="Forbidden")
+        api.delete_namespaced_custom_object.side_effect = delete
+        result, _ = self._run(api)
+        assert result.exit_code == 1
+        assert "failed to disable and delete ResourceSet giantswarm/my-app" in result.output
+        deleted = [c.kwargs["plural"] for c in api.delete_namespaced_custom_object.call_args_list]
+        assert "resourcesetinputproviders" not in deleted
+
+    def test_rsip_delete_error_is_reported(self):
+        objects = _live_objects(exported_tag="1.2.4")
+        api = self._api(objects)
+
+        def delete(**kw):
+            if kw["plural"] == "resourcesetinputproviders":
+                raise ApiException(status=500, reason="Internal Server Error")
+            objects.pop(kw["plural"], None)
+        api.delete_namespaced_custom_object.side_effect = delete
+        result, _ = self._run(api)
+        assert result.exit_code == 1
+        assert "failed to delete ResourceSetInputProvider giantswarm/my-app" in result.output
+
+    def test_get_error_while_waiting_fails(self):
+        objects = _live_objects()
+        api = self._api(objects)
+        get = api.get_namespaced_custom_object.side_effect
+
+        def failing_get(**kw):
+            if kw["plural"] == "resourcesetinputproviders" and "resourcesets" in objects:
+                raise ApiException(status=403, reason="Forbidden")
+            return get(**kw)
+        api.get_namespaced_custom_object.side_effect = failing_get
+        result, _ = self._run(api)
+        assert result.exit_code == 1
+        assert "failed to get ResourceSetInputProvider giantswarm/my-app" in result.output

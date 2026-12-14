@@ -124,3 +124,4 @@ from .disable_flux_reconcile_app import DisableFluxReconcileApp  # noqa: E402
 from .monitor_helm_release import MonitorHelmRelease  # noqa: E402
 from .suspend_app import SuspendApp  # noqa: E402
 from .suspend_chart import SuspendChart  # noqa: E402
+from .wrapped_source import ApplyWrappedSource, MonitorWrappedSource  # noqa: E402

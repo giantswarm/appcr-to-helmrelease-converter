@@ -326,7 +326,7 @@ def migrate_cmd(name, namespace, context, dry_run, output_file, assume_yes, valu
     _section("Fetch")
     click.echo(f'Fetching "{name}" from namespace "{namespace}"...')
     try:
-        result = fetcher.fetch(name, namespace, context, pull_secret)
+        result = fetcher.fetch(name, namespace, context, pull_secret, flux_operator_crds=bool(schedules))
     except FetchError as e:
         click.echo("", err=True)
         click.echo(f"❌ {e}", err=True)
@@ -346,6 +346,7 @@ def migrate_cmd(name, namespace, context, dry_run, output_file, assume_yes, valu
         ignore_app_status=ignore_app_status,
         release_chart=result.release_chart,
         schedules=schedules,
+        flux_operator_crds=result.flux_operator_crds,
     )
     warnings = [i for i in issues if not isinstance(i, PreflightError)]
     errors = [i for i in issues if isinstance(i, PreflightError)]
@@ -413,10 +414,6 @@ def migrate_cmd(name, namespace, context, dry_run, output_file, assume_yes, valu
     if dry_run:
         click.echo("\n✅ Dry run complete — halting before live migration.")
         raise SystemExit(0)
-    if schedules:
-        # shortcut: the live wrap steps come in the next change; until then the wrapped source is output only.
-        click.echo("❌ --schedule works only with --dry-run for now: the live wrap steps are not implemented yet.", err=True)
-        raise SystemExit(1)
 
     _section("Confirm")
     if assume_yes:
@@ -437,6 +434,12 @@ def migrate_cmd(name, namespace, context, dry_run, output_file, assume_yes, valu
         migrator.ApplyFluxResources(api, docs),
         migrator.MonitorHelmRelease(api, docs[1], console=console),
     ]
+    if schedules:
+        wrapped = gitops_docs[:2]
+        steps += [
+            migrator.ApplyWrappedSource(api, wrapped),
+            migrator.MonitorWrappedSource(api, wrapped, docs[0], [docs[1]], docs[0]["spec"]["ref"]["tag"]),
+        ]
 
     for step in steps:
         try:

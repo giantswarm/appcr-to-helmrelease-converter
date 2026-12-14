@@ -233,13 +233,35 @@ def check_cordon(app: dict, catalog: dict) -> list[PreflightIssue]:
     )]
 
 
-def check_schedules(app: dict, catalog: dict, schedules: list) -> list[PreflightIssue]:
-    if not schedules or catalog_has_oci(catalog):
+_RSIP_CRD = "resourcesetinputproviders.fluxcd.controlplane.io"
+_RSET_CRD = "resourcesets.fluxcd.controlplane.io"
+
+
+def _crd_spec_fields(crd: dict, version: str) -> dict:
+    for v in crd.get("spec", {}).get("versions") or []:
+        if v.get("name") == version:
+            schema = (v.get("schema") or {}).get("openAPIV3Schema") or {}
+            return schema.get("properties", {}).get("spec", {}).get("properties") or {}
+    return {}
+
+
+def check_schedules(app: dict, catalog: dict, schedules: list, crds: dict) -> list[PreflightIssue]:
+    if not schedules:
         return []
-    return [PreflightError(
-        "--schedule needs an OCI catalog: only an OCIRepository can be wrapped in a ResourceSet, "
-        "and this catalog has no OCI repository"
-    )]
+    if not catalog_has_oci(catalog):
+        return [PreflightError(
+            "--schedule needs an OCI catalog: only an OCIRepository can be wrapped in a ResourceSet, "
+            "and this catalog has no OCI repository"
+        )]
+    issues: list[PreflightIssue] = [
+        PreflightError(f"CRD {name} not found: install Flux Operator on this cluster to use --schedule")
+        for name in (_RSIP_CRD, _RSET_CRD) if name not in crds
+    ]
+    if _RSIP_CRD in crds and "schedule" not in _crd_spec_fields(crds[_RSIP_CRD], "v1"):
+        issues.append(PreflightError(
+            f"CRD {_RSIP_CRD} has no spec.schedule in version v1: upgrade Flux Operator to use --schedule"
+        ))
+    return issues
 
 
 def check_app_status(app: dict, ignore_app_status: bool = False) -> list[PreflightIssue]:
@@ -367,6 +389,7 @@ def run_preflight(
     ignore_app_status: bool = False,
     release_chart=None,
     schedules: list | None = None,
+    flux_operator_crds: dict | None = None,
 ) -> list[PreflightIssue]:
     refs = referenced_configs or {}
     deps = dependency_helm_releases or {}
@@ -378,5 +401,5 @@ def run_preflight(
         + check_pull_secret(app, catalog, pull_secret_name, pull_secret)
         + check_registry_override(app, catalog, registry_override)
         + check_release_chart(app, catalog, release_chart)
-        + check_schedules(app, catalog, schedules or [])
+        + check_schedules(app, catalog, schedules or [], flux_operator_crds or {})
     )

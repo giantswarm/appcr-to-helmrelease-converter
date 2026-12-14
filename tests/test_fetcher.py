@@ -475,6 +475,39 @@ _RELEASE_CR = {"metadata": {"name": "aws-34.0.0"},
                "spec": {"components": [{"name": "cluster-aws", "version": "7.2.5"}]}}
 
 
+class TestFetchFluxOperatorCrds:
+    _RSIP = "resourcesetinputproviders.fluxcd.controlplane.io"
+    _RSET = "resourcesets.fluxcd.controlplane.io"
+
+    def _fetch(self, flux_operator_crds, read):
+        ext_api = MagicMock()
+        ext_api.read_custom_resource_definition.side_effect = read
+        with patch("kubernetes.config.load_kube_config"), \
+             patch("kubernetes.client.CustomObjectsApi", return_value=_mock_api()), \
+             patch("kubernetes.client.CoreV1Api", return_value=_mock_core_api()), \
+             patch("kubernetes.client.ApiextensionsV1Api", return_value=ext_api):
+            return fetch("my-app", "giantswarm", None, None, flux_operator_crds=flux_operator_crds), ext_api
+
+    def test_crds_not_read_without_flag(self):
+        result, ext_api = self._fetch(False, None)
+        assert result.flux_operator_crds == {}
+        assert ext_api.read_custom_resource_definition.call_count == 0
+
+    def test_crds_by_name_and_missing_left_out(self):
+        def read(name):
+            if name == self._RSET:
+                raise ApiException(status=404)
+            return MagicMock(to_dict=lambda: {"metadata": {"name": name}})
+        result, _ = self._fetch(True, read)
+        assert result.flux_operator_crds == {self._RSIP: {"metadata": {"name": self._RSIP}}}
+
+    def test_crd_read_error_fails(self):
+        def read(name):
+            raise ApiException(status=403, reason="Forbidden")
+        with pytest.raises(FetchError, match=f"failed to fetch CRD {self._RSIP}: Forbidden"):
+            self._fetch(True, read)
+
+
 class TestFetchReleaseChartFacts:
     def _api(self, clusters=None, list_errors=(), release_cr=_RELEASE_CR, release_error=None):
         api = _mock_api(app_dict=_CLUSTER_APP)
