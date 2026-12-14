@@ -1216,6 +1216,7 @@ _WRAPPED_CLUSTER_STATUS = {
     "conditions": [{"type": "Ready", "status": "True", "reason": "InstallSucceeded"}],
     "exportedInputs": [{"id": "1", "tag": "34.0.0"}],
     "artifact": {"revision": "34.0.0@sha256:abc"},
+    "lastAttemptedRevision": "34.0.0",
 }
 
 
@@ -1768,14 +1769,18 @@ class TestCleanupWrappedSource:
         return {
             "apps": app,
             "helmreleases": {"metadata": dict(meta), "spec": {}, "status": {"conditions": _READY}},
-            "resourcesetinputproviders": {"metadata": dict(meta), "status": {"conditions": _READY}},
+            "resourcesetinputproviders": {"metadata": dict(meta), "status": {
+                "conditions": _READY, "exportedInputs": [{"id": "48955639", "tag": "1.2.3"}]}},
             "resourcesets": {"metadata": dict(meta), "status": {"conditions": _READY}},
+            "ocirepositories": {"status": {"conditions": _READY, "artifact": {"revision": "1.2.3@sha256:abc"}}},
         }
 
-    def _run(self, app, objects):
+    def _run(self, app, objects, forbidden=None):
         api = MagicMock()
 
         def get(**kw):
+            if kw["plural"] == forbidden:
+                raise ApiException(status=403, reason="Forbidden")
             if kw["plural"] not in objects:
                 raise ApiException(status=404)
             return objects[kw["plural"]]
@@ -1810,6 +1815,28 @@ class TestCleanupWrappedSource:
         assert result.exit_code == 1
         assert "❌ ResourceSet org-acme/mycluster: Ready condition is not True (ReconciliationFailed; denied)" \
             in result.output
+
+    def test_rsip_that_exports_another_tag_than_the_source_serves_fails(self):
+        objects = self._objects(_CLUSTER_APP)
+        objects["resourcesetinputproviders"]["status"]["exportedInputs"] = [{"id": "1", "tag": "1.2.4"}]
+        result = self._run(_CLUSTER_APP, objects)
+        assert result.exit_code == 1
+        assert "❌ ResourceSetInputProvider org-acme/mycluster exports ['1.2.4'], " \
+            "but OCIRepository org-acme/mycluster serves 1.2.3" in result.output
+
+    def test_missing_ocirepository_fails(self):
+        objects = self._objects(_CLUSTER_APP)
+        del objects["ocirepositories"]
+        result = self._run(_CLUSTER_APP, objects)
+        assert result.exit_code == 1
+        assert "❌ OCIRepository org-acme/mycluster not found" in result.output
+
+    def test_ocirepository_read_error_fails(self):
+        objects = self._objects(_CLUSTER_APP)
+        objects["ocirepositories"] = None
+        result = self._run(_CLUSTER_APP, objects, forbidden="ocirepositories")
+        assert result.exit_code == 1
+        assert "❌ failed to fetch OCIRepository org-acme/mycluster: Forbidden" in result.output
 
     def test_flux_managed_wrapped_source_must_be_adopted_by_gitops(self):
         objects = self._objects(_CLUSTER_APP_FLUX, labels=_FLUX_LABELS)

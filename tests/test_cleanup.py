@@ -488,15 +488,24 @@ def _hr(status="True", reason=None, message=None, suspend=None,
     return hr
 
 
+def _only(hr):
+    """A cluster with only the HelmRelease: the wrapped source kinds are not there."""
+    def get(**kw):
+        if kw["plural"] != "helmreleases":
+            raise ApiException(status=404)
+        return hr
+    return get
+
+
 class TestVerifyMigration:
     def test_pass_returns_empty_list(self):
         api = MagicMock()
-        api.get_namespaced_custom_object.return_value = _hr()
+        api.get_namespaced_custom_object.side_effect = _only(_hr())
         assert verify_migration(api, _APP_NON_FLUX) == []
 
     def test_reads_the_helm_release_and_the_wrapped_source(self):
         api = MagicMock()
-        api.get_namespaced_custom_object.return_value = _hr()
+        api.get_namespaced_custom_object.side_effect = _only(_hr())
         verify_migration(api, _APP_NON_FLUX)
         calls = [c.kwargs for c in api.get_namespaced_custom_object.call_args_list]
         assert [c["plural"] for c in calls] == ["helmreleases", "resourcesetinputproviders", "resourcesets"]
@@ -563,7 +572,7 @@ class TestVerifyMigration:
 
     def test_generation_fields_absent_passes(self):
         api = MagicMock()
-        api.get_namespaced_custom_object.return_value = _hr(generation=None, observed_generation=None)
+        api.get_namespaced_custom_object.side_effect = _only(_hr(generation=None, observed_generation=None))
         assert verify_migration(api, _APP_NON_FLUX) == []
 
     def test_flux_managed_app_whose_hr_lacks_kustomize_labels(self):
@@ -582,14 +591,14 @@ class TestVerifyMigration:
 
     def test_non_flux_app_skips_checks_5_and_6(self):
         api = MagicMock()
-        api.get_namespaced_custom_object.return_value = _hr(flux_labels=False)
+        api.get_namespaced_custom_object.side_effect = _only(_hr(flux_labels=False))
         # HR lacks kustomize labels and App lacks reconcile-disabled — would fail checks 5/6
         # if they applied, but this App CR is not Flux-managed so they're skipped.
         assert verify_migration(api, _APP_NON_FLUX) == []
 
     def test_flux_managed_app_all_checks_pass(self):
         api = MagicMock()
-        api.get_namespaced_custom_object.return_value = _hr(flux_labels=True)
+        api.get_namespaced_custom_object.side_effect = _only(_hr(flux_labels=True))
         assert verify_migration(api, _APP_FLUX_MANAGED_RECONCILE_DISABLED) == []
 
     def test_multiple_failures_returned_together(self):
