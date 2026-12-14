@@ -15,7 +15,7 @@ from . import (
     MigratorError,
     _api_message,
 )
-from .apply_flux_resources import _SOURCE_META, _UNPROTECT, ApplyFluxResources
+from .apply_flux_resources import _SOURCE_META, _UNPROTECT
 
 # A disabled ResourceSet is deleted without garbage collection, so the OCIRepository it
 # rendered stays for the HelmRelease (flux-operator removes only the finalizer).
@@ -67,27 +67,55 @@ def _wait_for(api: client.CustomObjectsApi, doc: dict, check) -> None:
     raise MigratorError(f"timed out waiting for {kind} {ns}/{name}: {problem}")
 
 
-class ApplyWrappedSource(ApplyFluxResources):
-    """Server-side applies the RSIP and, once it exports the served tag, the ResourceSet that adopts
+class ApplyWrappedSource(MigrationStep):
+    """Creates the RSIP and, once it exports the served tag, the ResourceSet that adopts
     the live OCIRepository: a range that selects another tag stops here, before any version change."""
 
-    def __init__(self, api: client.CustomObjectsApi, wrapped: list, tag: str):
-        super().__init__(api, wrapped)
+    def __init__(self, api: client.CustomObjectsApi, wrapped: list, tag: str,
+                 original_source: dict | None = None):
+        self._api = api
+        self._original_source = original_source
         self._rsip, self._rset = wrapped
         self._tag = tag
 
+    def _create(self, doc: dict) -> str:
+        # A conflicting wrapper belongs to someone else. Never adopt it during rollback.
+        kind, group, version, plural, ns, name = _ref(doc)
+        try:
+            created = self._api.create_namespaced_custom_object(
+                group=group, version=version, namespace=ns, plural=plural, body=doc,
+            )
+        except ApiException as e:
+            raise MigratorError(f"failed to create {kind} {ns}/{name}: {_api_message(e)}") from e
+        return created["metadata"]["uid"]
+
     def apply(self) -> None:
-        self._apply_resource(self._rsip)
+        self._rsip_uid = self._create(self._rsip)
         try:
             _wait_for(self._api, self._rsip, lambda obj: _exports_tag(self._tag, obj))
-            self._apply_resource(self._rset)
+            self._rset_uid = self._create(self._rset)
         except MigratorError as e:
-            # The runner stacks only a step that succeeded, so this step removes what it applied.
+            # Only the provider was created. The runner stacks completed steps only.
             try:
-                self.revert()
+                self._remove_provider()
             except MigratorError as revert_err:
-                raise MigratorError(f"{e}; removing the applied objects also failed: {revert_err}") from e
+                raise MigratorError(f"{e}; removing the provider also failed: {revert_err}") from e
             raise
+
+    def _remove_provider(self) -> None:
+        kind, group, version, plural, ns, name = _ref(self._rsip)
+        try:
+            self._api.patch_namespaced_custom_object(
+                group=group, version=version, namespace=ns, plural=plural, name=name,
+                body={"metadata": {**_UNPROTECT["metadata"], "uid": self._rsip_uid}},
+            )
+            self._api.delete_namespaced_custom_object(
+                group=group, version=version, namespace=ns, plural=plural, name=name,
+                body={"preconditions": {"uid": self._rsip_uid}},
+            )
+        except ApiException as e:
+            if e.status != 404:
+                raise MigratorError(f"failed to delete {kind} {ns}/{name}: {_api_message(e)}") from e
 
     @property
     def description(self) -> str:
@@ -99,10 +127,12 @@ class ApplyWrappedSource(ApplyFluxResources):
         gone = False
         try:
             self._api.patch_namespaced_custom_object(
-                group=group, version=version, namespace=ns, plural=plural, name=name, body=_DISABLE_AND_UNPROTECT,
+                group=group, version=version, namespace=ns, plural=plural, name=name,
+                body={"metadata": {**_DISABLE_AND_UNPROTECT["metadata"], "uid": self._rset_uid}},
             )
             self._api.delete_namespaced_custom_object(
                 group=group, version=version, namespace=ns, plural=plural, name=name,
+                body={"preconditions": {"uid": self._rset_uid}},
             )
             for _ in range(int(_POLL_TIMEOUT_S / _POLL_INTERVAL_S)):
                 self._api.get_namespaced_custom_object(
@@ -115,16 +145,24 @@ class ApplyWrappedSource(ApplyFluxResources):
             if not gone:
                 errors.append(f"failed to disable and delete {kind} {ns}/{name}: {_api_message(e)}")
         if gone:
-            kind, group, version, plural, ns, name = _ref(self._rsip)
+            # A surviving ResourceSet would immediately render the tag again.
+            source = self._original_source
+            if source and "semver" in source["spec"]["ref"]:
+                kind, group, version, plural, ns, name = _ref(source)
+                try:
+                    self._api.patch_namespaced_custom_object(
+                        group=group, version=version, namespace=ns, plural=plural, name=name,
+                        body={
+                            "metadata": {"uid": source["metadata"]["uid"]},
+                            "spec": {"ref": {"tag": None, **source["spec"]["ref"]}},
+                        },
+                    )
+                except ApiException as e:
+                    errors.append(f"failed to restore {kind} {ns}/{name} ref: {_api_message(e)}")
             try:
-                self._api.patch_namespaced_custom_object(
-                    group=group, version=version, namespace=ns, plural=plural, name=name, body=_UNPROTECT,
-                )
-                self._api.delete_namespaced_custom_object(
-                    group=group, version=version, namespace=ns, plural=plural, name=name,
-                )
-            except ApiException as e:
-                errors.append(f"failed to delete {kind} {ns}/{name}: {_api_message(e)}")
+                self._remove_provider()
+            except MigratorError as e:
+                errors.append(str(e))
         if errors:
             raise MigratorError("; ".join(errors))
 

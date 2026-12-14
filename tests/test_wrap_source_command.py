@@ -1,6 +1,7 @@
 import copy
 from unittest.mock import MagicMock, patch
 
+import pytest
 import yaml
 from click.testing import CliRunner
 from kubernetes.client.exceptions import ApiException
@@ -104,7 +105,6 @@ def _run(api, args=(), crds=_FLUX_OPERATOR_CRDS, input_text=None):
     with (
         patch("migrator.load_client", return_value=api),
         patch("fetcher._fetch_flux_operator_crds", return_value=crds),
-        patch("migrator.apply_flux_resources.DynamicClient") as dyn,
         patch("migrator.wrapped_source.time.sleep"),
     ):
         result = CliRunner().invoke(
@@ -112,18 +112,18 @@ def _run(api, args=(), crds=_FLUX_OPERATOR_CRDS, input_text=None):
             ["wrap-source", "--name", "my-app", "--namespace", "org-acme", *args],
             input=input_text,
         )
-    return result, dyn
+    return result, api.create_namespaced_custom_object
 
 
-def _applied_kinds(dyn):
-    return [c.kwargs["body"]["kind"] for c in dyn.return_value.request.call_args_list]
+def _applied_kinds(create):
+    return [c.kwargs["body"]["kind"] for c in create.call_args_list]
 
 
 class TestWrapSourceOutput:
     def test_tag_source_is_pinned_exactly(self, tmp_path):
         out = tmp_path / "out.yaml"
         api = _api()
-        result, dyn = _run(api, ["--dry-run", "--output", str(out)])
+        result, create = _run(api, ["--dry-run", "--output", str(out)])
         assert result.exit_code == 0, result.output
         rsip, rset = yaml.safe_load_all(out.read_text())
         assert rsip["kind"] == "ResourceSetInputProvider"
@@ -144,7 +144,7 @@ class TestWrapSourceOutput:
             assert obj["metadata"]["labels"] == {
                 "giantswarm.io/prevent-deletion": "true"
             }
-        assert dyn.return_value.request.call_count == 0
+        assert create.call_count == 0
         api.patch_namespaced_custom_object.assert_not_called()
 
     def test_semver_source_keeps_its_range(self, tmp_path):
@@ -250,7 +250,7 @@ class TestWrapSourcePreflight:
 class TestWrapSourceLive:
     def test_disables_reconcile_then_applies_and_monitors(self):
         api = _api()
-        result, dyn = _run(api, ["-y"])
+        result, create = _run(api, ["-y"])
         assert result.exit_code == 0, result.output
         api.patch_namespaced_custom_object.assert_called_once_with(
             group="source.toolkit.fluxcd.io",
@@ -264,21 +264,21 @@ class TestWrapSourceLive:
                 }
             },
         )
-        assert _applied_kinds(dyn) == ["ResourceSetInputProvider", "ResourceSet"]
+        assert _applied_kinds(create) == ["ResourceSetInputProvider", "ResourceSet"]
         assert "Monitor the wrapped source at 1.2.3" in result.output
         assert "wrap-source --name my-app --namespace org-acme --check" in result.output
 
     def test_declined_prompt_changes_nothing(self):
         api = _api()
-        result, dyn = _run(api, input_text="n\n")
+        result, create = _run(api, input_text="n\n")
         assert result.exit_code == 0, result.output
-        assert dyn.return_value.request.call_count == 0
+        assert create.call_count == 0
         api.patch_namespaced_custom_object.assert_not_called()
 
     def test_accepted_prompt_wraps(self):
-        result, dyn = _run(_api(), input_text="y\n")
+        result, create = _run(_api(), input_text="y\n")
         assert result.exit_code == 0, result.output
-        assert _applied_kinds(dyn) == ["ResourceSetInputProvider", "ResourceSet"]
+        assert _applied_kinds(create) == ["ResourceSetInputProvider", "ResourceSet"]
 
     def test_next_steps_keep_the_context(self):
         result, _ = _run(_api(), ["-y", "--context", "my-mc"])
@@ -289,39 +289,104 @@ class TestWrapSourceLive:
         )
 
     def test_other_export_stops_before_the_resource_set_and_reverts(self):
-        api = _api(_oci(ref={"semver": "1.x"}), exported="1.3.0", rset_exists=False)
-        result, dyn = _run(api, ["-y"])
+        api = _api(_oci(ref={"semver": "1.x"}), exported="1.3.0", rset_exists=True)
+        result, create = _run(api, ["-y"])
         assert result.exit_code == 1, result.output
         assert "exports ['1.3.0'], expected [1.2.3]" in result.output
-        assert _applied_kinds(dyn) == ["ResourceSetInputProvider"]
+        assert _applied_kinds(create) == ["ResourceSetInputProvider"]
         deleted = [
             c.kwargs["plural"]
             for c in api.delete_namespaced_custom_object.call_args_list
         ]
-        assert deleted == ["resourcesets", "resourcesetinputproviders"]
+        assert deleted == ["resourcesetinputproviders"]
         reenabled = api.patch_namespaced_custom_object.call_args_list[-1].kwargs
         assert reenabled["plural"] == "ocirepositories"
         assert reenabled["body"] == {
             "metadata": {"labels": {"kustomize.toolkit.fluxcd.io/reconcile": None}}
         }
 
+    def test_existing_provider_is_untouched(self) -> None:
+        api = _api()
+        api.create_namespaced_custom_object.side_effect = ApiException(status=409)
+        result, _ = _run(api, ["-y"])
+        assert "failed to create ResourceSetInputProvider" in result.output
+        api.delete_namespaced_custom_object.assert_not_called()
+
+    def test_existing_set_is_untouched(self) -> None:
+        api = _api()
+        api.create_namespaced_custom_object.side_effect = [
+            {"metadata": {"uid": "created"}}, ApiException(status=409)
+        ]
+        result, _ = _run(api, ["-y"])
+        assert "failed to create ResourceSet " in result.output
+        delete = api.delete_namespaced_custom_object
+        assert delete.call_count == 1
+        assert delete.call_args.kwargs["plural"] == "resourcesetinputproviders"
+        assert delete.call_args.kwargs["body"] == {"preconditions": {"uid": "created"}}
+
+    def test_already_removed_provider_is_harmless(self) -> None:
+        api = _api(exported="1.3.0")
+        api.delete_namespaced_custom_object.side_effect = _not_found()
+        result, _ = _run(api, ["-y"])
+        assert "exports ['1.3.0']" in result.output
+        assert "failed to delete" not in result.output
+
+    @pytest.mark.parametrize("failure", [None, "ocirepositories", "resourcesetinputproviders"])
+    def test_monitor_failure_restores_range_after_set_deletion(self, failure: str | None) -> None:
+        ref = {"semver": "1.x", "semverFilter": "^1"}
+        oci = _oci(ref=ref)
+        oci["metadata"]["labels"] = {}
+        api = _api(oci)
+        get = api.get_namespaced_custom_object.side_effect
+        deleted: list[str] = []
+
+        def read(**kw: str) -> dict:
+            if kw["plural"] in deleted:
+                raise _not_found()
+            if kw["plural"] == "helmreleases":
+                return {"status": {"conditions": []}}
+            return get(**kw)
+
+        def patch_object(**kw: object) -> None:
+            if kw["plural"] == failure:
+                raise ApiException(status=403)
+
+        api.get_namespaced_custom_object.side_effect = read
+        api.patch_namespaced_custom_object.side_effect = patch_object
+        api.delete_namespaced_custom_object.side_effect = lambda **kw: deleted.append(kw["plural"])
+        result, _ = _run(api, ["-y"])
+        assert result.exit_code == 1, result.output
+        assert "timed out waiting for HelmRelease" in result.output
+        patches = api.patch_namespaced_custom_object.call_args_list
+        assert [c.kwargs["plural"] for c in patches] == [
+            "resourcesets", "ocirepositories", "resourcesetinputproviders"
+        ]
+        assert patches[1].kwargs["body"] == {
+            "metadata": {"uid": "1234"},
+            "spec": {"ref": {"tag": None, **ref}},
+        }
+        if failure == "ocirepositories":
+            assert "failed to restore OCIRepository" in result.output
+        elif failure:
+            assert "failed to delete ResourceSetInputProvider" in result.output
+
     def test_source_outside_gitops_skips_the_reconcile_label(self):
         oci = _oci()
         oci["metadata"]["labels"] = {}
         api = _api(oci)
-        result, dyn = _run(api, ["-y"])
+        result, create = _run(api, ["-y"])
         assert result.exit_code == 0, result.output
         api.patch_namespaced_custom_object.assert_not_called()
-        assert _applied_kinds(dyn) == ["ResourceSetInputProvider", "ResourceSet"]
+        assert _applied_kinds(create) == ["ResourceSetInputProvider", "ResourceSet"]
         assert "--check" not in result.output
 
 
 class TestWrapSourceCheck:
     def test_passes_when_git_no_longer_has_the_source(self):
-        result, dyn = _run(_api(), ["--check"])
+        result, create = _run(_api(), ["--check"])
         assert result.exit_code == 0, result.output
         assert "Wrapped source verified" in result.output
-        assert dyn.return_value.request.call_count == 0
+        assert create.call_count == 0
 
     def test_fails_while_the_kustomization_still_has_the_source(self):
         inventory = {
