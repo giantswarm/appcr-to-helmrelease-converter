@@ -1,6 +1,9 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from kubernetes import client
+
+from preflight import check_schedules
 from kubernetes.client.exceptions import ApiException
 from kubernetes.config.config_exception import ConfigException
 
@@ -481,12 +484,23 @@ class TestFetchFluxOperatorCrds:
 
     def _fetch(self, flux_operator_crds, read):
         ext_api = MagicMock()
+        ext_api.api_client = client.ApiClient()
         ext_api.read_custom_resource_definition.side_effect = read
         with patch("kubernetes.config.load_kube_config"), \
              patch("kubernetes.client.CustomObjectsApi", return_value=_mock_api()), \
              patch("kubernetes.client.CoreV1Api", return_value=_mock_core_api()), \
              patch("kubernetes.client.ApiextensionsV1Api", return_value=ext_api):
             return fetch("my-app", "giantswarm", None, None, flux_operator_crds=flux_operator_crds), ext_api
+
+    def test_typed_crd_passes_schedule_preflight(self):
+        schema = client.V1CustomResourceValidation(
+            open_apiv3_schema=client.V1JSONSchemaProps(
+                properties={"spec": client.V1JSONSchemaProps(properties={"schedule": client.V1JSONSchemaProps()})}
+            )
+        )
+        version = client.V1CustomResourceDefinitionVersion(name="v1", served=True, storage=True, schema=schema)
+        result, _ = self._fetch(True, lambda name: {"spec": {"versions": [version]}})
+        assert check_schedules(APP_DICT, CATALOG_DICT, ["window"], result.flux_operator_crds) == []
 
     def test_crds_not_read_without_flag(self):
         result, ext_api = self._fetch(False, None)
@@ -497,7 +511,7 @@ class TestFetchFluxOperatorCrds:
         def read(name):
             if name == self._RSET:
                 raise ApiException(status=404)
-            return MagicMock(to_dict=lambda: {"metadata": {"name": name}})
+            return {"metadata": {"name": name}}
         result, _ = self._fetch(True, read)
         assert result.flux_operator_crds == {self._RSIP: {"metadata": {"name": self._RSIP}}}
 
