@@ -1,6 +1,8 @@
 import io
+import re
 import sys
 from collections import OrderedDict
+from zoneinfo import ZoneInfo
 
 import click
 import yaml
@@ -24,6 +26,7 @@ from converter.release_chart import (
     release_cr_name,
     substitute_release_chart,
 )
+from converter.wrapped_source import wrap_source
 from fetcher import FetchError
 from migrator.cleanup import delete_app_and_chart, flux_cleanup_message, verify_migration
 from migrator.release_values import (
@@ -222,6 +225,47 @@ def _validate_registry_override(ctx, param, value):
     return value
 
 
+_GO_DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)")
+_GO_DURATION_SECONDS = {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "ms": 1e-3, "s": 1, "m": 60, "h": 3600}
+# flux-operator refuses a non-zero window shorter than twice the RSIP reconcile timeout (2m by default).
+_MIN_WINDOW_SECONDS = 240
+
+
+def _go_duration_seconds(value: str) -> float | None:
+    if not re.fullmatch(f"(?:{_GO_DURATION_PART.pattern})+", value):
+        return None
+    return sum(float(n) * _GO_DURATION_SECONDS[unit] for n, unit in _GO_DURATION_PART.findall(value))
+
+
+def _schedule_problem(cron: str, window: str, time_zone: str) -> str | None:
+    # shortcut: counts the cron fields only; flux-operator checks the values when it applies the RSIP.
+    if len(cron.split()) != 5:
+        return "the cron expression needs 5 fields"
+    seconds = _go_duration_seconds(window)
+    if seconds is None or seconds < _MIN_WINDOW_SECONDS:
+        return "the window must be a Go duration of at least 4m, e.g. 8h"
+    try:
+        ZoneInfo(time_zone)
+    except (ValueError, KeyError):
+        return "the time zone must be an IANA name, e.g. Europe/Berlin"
+    return None
+
+
+def _parse_schedules(ctx, param, entries) -> list[dict]:
+    schedules = []
+    for entry in entries:
+        parts = entry.split(";")
+        if len(parts) not in (2, 3):
+            problem = "use CRON;WINDOW or CRON;WINDOW;TZ"
+        else:
+            cron, window, time_zone = (*parts, "UTC")[:3]
+            problem = _schedule_problem(cron, window, time_zone)
+        if problem:
+            raise click.BadParameter(f'"{entry}": {problem}', param_hint="--schedule")
+        schedules.append({"cron": cron, "window": window, "timeZone": time_zone})
+    return schedules
+
+
 def _parse_values_keys(entries) -> dict[tuple[str, str], str]:
     overrides = {}
     for entry in entries:
@@ -272,8 +316,13 @@ def _parse_values_keys(entries) -> dict[tuple[str, str], str]:
     help="Migrate even when the App CR is not deployed (release status other than deployed, or "
          "status.version differing from spec.version). Skips only that check.",
 )
+@click.option(
+    "--schedule", "schedules", multiple=True, metavar="CRON;WINDOW[;TZ]", callback=_parse_schedules,
+    help="Wrap the OCIRepository in a Flux Operator ResourceSet whose input provider applies version "
+         "changes only in this window, e.g. '0 8 * * 1-5;8h;Europe/Berlin'. Repeatable.",
+)
 def migrate_cmd(name, namespace, context, dry_run, output_file, assume_yes, values_key, pull_secret,
-                registry_override, ignore_app_status):
+                registry_override, ignore_app_status, schedules):
     _section("Fetch")
     click.echo(f'Fetching "{name}" from namespace "{namespace}"...')
     try:
@@ -296,6 +345,7 @@ def migrate_cmd(name, namespace, context, dry_run, output_file, assume_yes, valu
         registry_override=registry_override,
         ignore_app_status=ignore_app_status,
         release_chart=result.release_chart,
+        schedules=schedules,
     )
     warnings = [i for i in issues if not isinstance(i, PreflightError)]
     errors = [i for i in issues if isinstance(i, PreflightError)]
@@ -349,7 +399,10 @@ def migrate_cmd(name, namespace, context, dry_run, output_file, assume_yes, valu
         source_app = substitute_release_chart(source_app, release_chart.provider, release_chart.release_version)
         source_app = protect_from_deletion(source_app)
     docs = convert(source_app, catalog, resolution, pull_secret)
-    yaml_str = _to_yaml_str(docs)
+    gitops_docs = docs
+    if schedules:
+        gitops_docs = wrap_source(docs[0], docs[1]["spec"].get("serviceAccountName"), schedules) + docs[1:]
+    yaml_str = _to_yaml_str(gitops_docs)
     _dump_highlighted(yaml_str)
 
     if output_file:
@@ -360,6 +413,10 @@ def migrate_cmd(name, namespace, context, dry_run, output_file, assume_yes, valu
     if dry_run:
         click.echo("\n✅ Dry run complete — halting before live migration.")
         raise SystemExit(0)
+    if schedules:
+        # shortcut: the live wrap steps come in the next change; until then the wrapped source is output only.
+        click.echo("❌ --schedule works only with --dry-run for now: the live wrap steps are not implemented yet.", err=True)
+        raise SystemExit(1)
 
     _section("Confirm")
     if assume_yes:
