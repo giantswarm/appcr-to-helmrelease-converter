@@ -494,15 +494,19 @@ class TestVerifyMigration:
         api.get_namespaced_custom_object.return_value = _hr()
         assert verify_migration(api, _APP_NON_FLUX) == []
 
-    def test_makes_exactly_one_api_call(self):
+    def test_reads_the_helm_release_and_the_wrapped_source(self):
         api = MagicMock()
         api.get_namespaced_custom_object.return_value = _hr()
         verify_migration(api, _APP_NON_FLUX)
-        api.get_namespaced_custom_object.assert_called_once()
-        kwargs = api.get_namespaced_custom_object.call_args.kwargs
-        assert kwargs["namespace"] == "giantswarm"
-        assert kwargs["name"] == "my-app"
-        assert kwargs["plural"] == "helmreleases"
+        calls = [c.kwargs for c in api.get_namespaced_custom_object.call_args_list]
+        assert [c["plural"] for c in calls] == ["helmreleases", "resourcesetinputproviders", "resourcesets"]
+        assert {(c["namespace"], c["name"]) for c in calls} == {("giantswarm", "my-app")}
+
+    def test_wrapped_source_read_error_fails(self):
+        api = MagicMock()
+        api.get_namespaced_custom_object.side_effect = [_hr(), ApiException(status=403, reason="Forbidden"), _hr()]
+        result = verify_migration(api, _APP_NON_FLUX)
+        assert result == ["failed to fetch ResourceSetInputProvider giantswarm/my-app: Forbidden"]
 
     def test_helm_release_not_found(self):
         api = MagicMock()
@@ -590,10 +594,10 @@ class TestVerifyMigration:
 
     def test_multiple_failures_returned_together(self):
         api = MagicMock()
-        api.get_namespaced_custom_object.return_value = _hr(
+        api.get_namespaced_custom_object.side_effect = [_hr(
             status="False", reason="Failed", suspend=True, generation=5, observed_generation=3,
             flux_labels=False,
-        )
+        ), ApiException(status=404), ApiException(status=404)]
         result = verify_migration(api, _APP_FLUX_MANAGED_RECONCILE_DISABLED)
         # Ready, suspend, generation, and gitops-adoption (check 5) all fail;
         # check 6 passes since reconcile is disabled.

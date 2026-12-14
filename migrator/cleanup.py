@@ -27,6 +27,7 @@ from . import (
     is_flux_managed,
 )
 
+_FLUX_OPERATOR_GROUP = "fluxcd.controlplane.io"
 _APP_FINALIZER = "operatorkit.giantswarm.io/app-operator-app"
 _CHART_FINALIZER = "operatorkit.giantswarm.io/chart-operator-chart"
 
@@ -47,14 +48,7 @@ def verify_migration(api: client.CustomObjectsApi, app: dict) -> list[str]:
 
     failures = []
 
-    conditions = (hr.get("status") or {}).get("conditions") or []
-    ready = next((c for c in conditions if c.get("type") == "Ready"), None)
-    if ready is None:
-        failures.append(f"HelmRelease {namespace}/{name}: no Ready condition present")
-    elif ready.get("status") != "True":
-        detail = "; ".join(x for x in (ready.get("reason"), ready.get("message")) if x)
-        suffix = f" ({detail})" if detail else ""
-        failures.append(f"HelmRelease {namespace}/{name}: Ready condition is not True{suffix}")
+    failures += _ready_failures("HelmRelease", namespace, name, hr)
 
     if (hr.get("spec") or {}).get("suspend"):
         failures.append(f"HelmRelease {namespace}/{name}: spec.suspend is true")
@@ -82,6 +76,45 @@ def verify_migration(api: client.CustomObjectsApi, app: dict) -> list[str]:
                 f"Flux will re-apply the App CR after deletion"
             )
 
+    failures += _wrapped_source_failures(api, app)
+    return failures
+
+
+def _ready_failures(kind: str, namespace: str, name: str, obj: dict) -> list[str]:
+    conditions = (obj.get("status") or {}).get("conditions") or []
+    ready = next((c for c in conditions if c.get("type") == "Ready"), None)
+    if ready is None:
+        return [f"{kind} {namespace}/{name}: no Ready condition present"]
+    if ready.get("status") != "True":
+        detail = "; ".join(x for x in (ready.get("reason"), ready.get("message")) if x)
+        suffix = f" ({detail})" if detail else ""
+        return [f"{kind} {namespace}/{name}: Ready condition is not True{suffix}"]
+    return []
+
+
+def _wrapped_source_failures(api: client.CustomObjectsApi, app: dict) -> list[str]:
+    """The RSIP and ResourceSet named like the app: required for a cluster chart app (ADR 0039)."""
+    meta = app.get("metadata", {})
+    name, namespace = meta.get("name", ""), meta.get("namespace", "")
+    required = cluster_chart_provider(app) is not None
+    failures = []
+    for kind, plural in (("ResourceSetInputProvider", "resourcesetinputproviders"), ("ResourceSet", "resourcesets")):
+        try:
+            obj = api.get_namespaced_custom_object(
+                group=_FLUX_OPERATOR_GROUP, version="v1", namespace=namespace, plural=plural, name=name,
+            )
+        except ApiException as e:
+            if e.status != 404:
+                failures.append(f"failed to fetch {kind} {namespace}/{name}: {_api_message(e)}")
+            elif required:
+                failures.append(f"{kind} {namespace}/{name} not found — a cluster chart app needs a wrapped source")
+            continue
+        failures += _ready_failures(kind, namespace, name, obj)
+        if is_flux_managed(app) and not is_flux_managed(obj):
+            failures.append(
+                f"{kind} {namespace}/{name}: missing {_FLUX_NAME_LABEL}/{_FLUX_NS_LABEL} labels — "
+                f"gitops has not adopted this {kind} yet; commit the generated Flux resources first"
+            )
     return failures
 
 

@@ -137,7 +137,8 @@ def fetch(
         dependency_helm_releases=dependency_helm_releases,
         pull_secret=pull_secret_obj,
         release_chart=release_chart,
-        flux_operator_crds=_fetch_flux_operator_crds() if flux_operator_crds else {},
+        # A cluster chart app always gets a wrapped source (ADR 0039).
+        flux_operator_crds=_fetch_flux_operator_crds() if flux_operator_crds or provider else {},
     )
 
 

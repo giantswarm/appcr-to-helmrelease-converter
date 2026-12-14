@@ -199,6 +199,8 @@ Ad-hoc `click.echo(..., err=True)` warnings (e.g. for `namespaceConfig`) should 
 
 **33. Live wrap steps for `--schedule`** ✓ _Implemented: see ADR 0038._ After `MonitorHelmRelease`, a live run with schedules pushes `ApplyWrappedSource` (server-side applies RSIP then ResourceSet; the rendered OCIRepository has the live one's name, so flux-operator adopts it) and `MonitorWrappedSource` (in order: RSIP Ready with `status.exportedInputs[].tag == [App CR version]`, ResourceSet Ready, OCIRepository Ready with `status.artifact.revision` starting `<version>@`, HelmRelease Ready; `Stalled=True` and `ApiException` fail at once). Revert: ResourceSet gets `fluxcd.controlplane.io/reconcile: disabled` and no prevent-deletion label, is deleted and polled to 404 (a disabled ResourceSet is deleted without GC, so the OCIRepository stays); only then the RSIP is unprotected and deleted. `fetch(..., flux_operator_crds=bool(schedules))` reads the RSIP and ResourceSet CRDs (404 is left out, other errors are a `FetchError`); `check_schedules` is a `PreflightError` for a missing CRD or an RSIP CRD without `spec.schedule` in `v1`.
 
+**34. Cluster chart apps always get a wrapped source** ✓ _Implemented: see ADR 0039._ `migrate` wraps the OCIRepository of every Cluster chart app, with or without `--schedule`; the fetcher reads the Flux Operator CRDs and preflight checks them. The prevent-deletion label reaches all four objects. `cleanup` (`verify_migration`) also checks the RSIP and the ResourceSet: required for a Cluster chart app, checked when present for other apps.
+
 ## Dev setup
 
 ```bash

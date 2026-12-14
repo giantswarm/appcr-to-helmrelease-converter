@@ -1205,9 +1205,18 @@ def _release_facts(**overrides):
     return ReleaseChartFacts(**values)
 
 
-def _cluster_fetch_result(app=_CLUSTER_APP, **facts):
-    return FetchResult(app=app, catalog=_CLUSTER_CATALOG, release_chart=_release_facts(**facts))
+def _cluster_fetch_result(app=_CLUSTER_APP, crds=_FLUX_OPERATOR_CRDS, **facts):
+    return FetchResult(app=app, catalog=_CLUSTER_CATALOG, release_chart=_release_facts(**facts),
+                       flux_operator_crds=crds)
 
+
+
+# One status that every kind of a wrapped cluster chart reports when it is Ready at 34.0.0.
+_WRAPPED_CLUSTER_STATUS = {
+    "conditions": [{"type": "Ready", "status": "True", "reason": "InstallSucceeded"}],
+    "exportedInputs": [{"id": "1", "tag": "34.0.0"}],
+    "artifact": {"revision": "34.0.0@sha256:abc"},
+}
 
 
 def _leftover():
@@ -1231,7 +1240,7 @@ class TestReleaseChartSubstitution:
         with patch("fetcher.fetch", return_value=_cluster_fetch_result()):
             result = self._run(["--dry-run"])
         assert "url: oci://gsoci.azurecr.io/charts/giantswarm/release-aws" in result.output
-        assert "tag: 34.0.0" in result.output
+        assert "semver: 34.0.0" in result.output
         assert "cluster-aws" not in result.output.split("Generated Flux resources")[1]
 
     def test_names_are_untouched(self):
@@ -1241,11 +1250,31 @@ class TestReleaseChartSubstitution:
         assert "name: mycluster" in generated
         assert "releaseName: mycluster" in generated
 
-    def test_generated_resources_carry_prevent_deletion_label(self):
+    def test_generated_resources_carry_prevent_deletion_label(self, tmp_path):
+        out = tmp_path / "out.yaml"
         with patch("fetcher.fetch", return_value=_cluster_fetch_result()):
+            result = self._run(["--dry-run", "--output", str(out)])
+        assert result.exit_code == 0, result.output
+        rsip, rset, hr = yaml.safe_load_all(out.read_text())
+        rendered = rset["spec"]["resources"][0]
+        for obj in (rsip, rset, rendered, hr):
+            assert obj["metadata"]["labels"]["giantswarm.io/prevent-deletion"] == "true"
+
+    def test_cluster_chart_always_gets_a_wrapped_source(self, tmp_path):
+        out = tmp_path / "out.yaml"
+        with patch("fetcher.fetch", return_value=_cluster_fetch_result()):
+            result = self._run(["--dry-run", "--output", str(out)])
+        assert result.exit_code == 0, result.output
+        rsip, rset, hr = yaml.safe_load_all(out.read_text())
+        assert [rsip["kind"], rset["kind"], hr["kind"]] == ["ResourceSetInputProvider", "ResourceSet", "HelmRelease"]
+        assert rsip["spec"]["filter"]["semver"] == "34.0.0"
+        assert "schedule" not in rsip["spec"]
+
+    def test_cluster_chart_needs_the_flux_operator_crds(self):
+        with patch("fetcher.fetch", return_value=_cluster_fetch_result(crds={})):
             result = self._run(["--dry-run"])
-        generated = result.output.split("Generated Flux resources")[1]
-        assert generated.count("giantswarm.io/prevent-deletion: 'true'") == 2
+        assert result.exit_code == 1
+        assert "CRD resourcesetinputproviders.fluxcd.controlplane.io not found" in result.output
 
     def test_ordinary_app_has_no_prevent_deletion_label(self):
         with patch("fetcher.fetch", return_value=_fetch_result()):
@@ -1271,9 +1300,10 @@ class TestReleaseChartSubstitution:
         mock_api = MagicMock()
         mock_api.get_namespaced_custom_object.return_value = {
             "metadata": {"annotations": {}, "finalizers": []},
-            "status": {"conditions": [{"type": "Ready", "status": "True", "reason": "InstallSucceeded"}]},
+            "status": _WRAPPED_CLUSTER_STATUS,
         }
         with patch("fetcher.fetch", return_value=_cluster_fetch_result(app=_CLUSTER_APP_FLUX)), \
+             patch("migrator.wrapped_source.time.sleep"), \
              patch("migrator.load_client", return_value=mock_api), \
              patch("migrator.apply_flux_resources.DynamicClient"), \
              patch("migrator.monitor_helm_release.time.sleep"):
@@ -1285,7 +1315,7 @@ class TestReleaseChartSubstitution:
         mock_api = MagicMock()
         mock_api.get_namespaced_custom_object.return_value = {
             "metadata": {"annotations": {}, "finalizers": []},
-            "status": {"conditions": [{"type": "Ready", "status": "True", "reason": "InstallSucceeded"}]},
+            "status": _WRAPPED_CLUSTER_STATUS,
         }
         find = MagicMock(side_effect=find_error, return_value=[_leftover()] if leftovers is None else leftovers)
         with patch("fetcher.fetch", return_value=_cluster_fetch_result()), \
@@ -1293,6 +1323,7 @@ class TestReleaseChartSubstitution:
              patch("migrator.core_client") as core_client, \
              patch("migrator.apply_flux_resources.DynamicClient"), \
              patch("migrator.monitor_helm_release.time.sleep"), \
+             patch("migrator.wrapped_source.time.sleep"), \
              patch("main.find_release_version_sources", find), \
              patch("main.remove_release_version", side_effect=remove_error) as remove, \
              patch("main.delete_app_and_chart", return_value=[]) as delete:
@@ -1435,7 +1466,7 @@ class TestInstallationValuesLocalized:
 
     def _run(self, app, refs):
         result = FetchResult(app=app, catalog=_CLUSTER_CATALOG, referenced_configs=refs,
-                             release_chart=_release_facts())
+                             release_chart=_release_facts(), flux_operator_crds=_FLUX_OPERATOR_CRDS)
         with patch("fetcher.fetch", return_value=result):
             return CliRunner().invoke(cli, ["migrate", "--name", "mycluster", "--namespace", "org-acme",
                                             "--dry-run"])
@@ -1701,3 +1732,77 @@ class TestLiveWrappedSource:
         result, _ = self._run(api)
         assert result.exit_code == 1
         assert "failed to get ResourceSetInputProvider giantswarm/my-app" in result.output
+
+
+_FLUX_LABELS = {"kustomize.toolkit.fluxcd.io/name": "flux", "kustomize.toolkit.fluxcd.io/namespace": "flux-giantswarm"}
+
+
+class TestCleanupWrappedSource:
+    def _objects(self, app, labels=None):
+        meta = {"labels": labels} if labels else {}
+        return {
+            "apps": app,
+            "helmreleases": {"metadata": dict(meta), "spec": {}, "status": {"conditions": _READY}},
+            "resourcesetinputproviders": {"metadata": dict(meta), "status": {"conditions": _READY}},
+            "resourcesets": {"metadata": dict(meta), "status": {"conditions": _READY}},
+        }
+
+    def _run(self, app, objects):
+        api = MagicMock()
+
+        def get(**kw):
+            if kw["plural"] not in objects:
+                raise ApiException(status=404)
+            return objects[kw["plural"]]
+        api.get_namespaced_custom_object.side_effect = get
+        meta = app["metadata"]
+        with patch("migrator.load_client", return_value=api), \
+             patch("migrator.core_client"), \
+             patch("main.get_helm_release", return_value={"kind": "HelmRelease"}), \
+             patch("main.find_release_version_sources", return_value=[]):
+            return CliRunner().invoke(
+                cli, ["cleanup", "--name", meta["name"], "--namespace", meta["namespace"], "--dry-run"])
+
+    def test_cluster_chart_with_a_ready_wrapped_source_passes(self):
+        result = self._run(_CLUSTER_APP, self._objects(_CLUSTER_APP))
+        assert result.exit_code == 0, result.output
+        assert "Migration verified" in result.output
+
+    @pytest.mark.parametrize("plural, kind", [
+        ("resourcesetinputproviders", "ResourceSetInputProvider"), ("resourcesets", "ResourceSet")])
+    def test_cluster_chart_without_a_wrapped_source_fails(self, plural, kind):
+        objects = self._objects(_CLUSTER_APP)
+        del objects[plural]
+        result = self._run(_CLUSTER_APP, objects)
+        assert result.exit_code == 1
+        assert f"❌ {kind} org-acme/mycluster not found" in result.output
+
+    def test_resourceset_not_ready_fails(self):
+        objects = self._objects(_CLUSTER_APP)
+        objects["resourcesets"]["status"]["conditions"] = [
+            {"type": "Ready", "status": "False", "reason": "ReconciliationFailed", "message": "denied"}]
+        result = self._run(_CLUSTER_APP, objects)
+        assert result.exit_code == 1
+        assert "❌ ResourceSet org-acme/mycluster: Ready condition is not True (ReconciliationFailed; denied)" \
+            in result.output
+
+    def test_flux_managed_wrapped_source_must_be_adopted_by_gitops(self):
+        objects = self._objects(_CLUSTER_APP_FLUX, labels=_FLUX_LABELS)
+        objects["resourcesets"]["metadata"] = {}
+        result = self._run(_CLUSTER_APP_FLUX, objects)
+        assert result.exit_code == 1
+        assert "❌ ResourceSet org-acme/mycluster: missing kustomize.toolkit.fluxcd.io/name" in result.output
+        assert "ResourceSetInputProvider org-acme/mycluster: missing" not in result.output
+
+    def test_ordinary_app_without_a_wrapped_source_passes(self):
+        objects = self._objects(_APP_DICT)
+        del objects["resourcesetinputproviders"], objects["resourcesets"]
+        result = self._run(_APP_DICT, objects)
+        assert result.exit_code == 0, result.output
+
+    def test_ordinary_app_with_a_wrapped_source_checks_it(self):
+        objects = self._objects(_APP_DICT)
+        objects["resourcesetinputproviders"]["status"]["conditions"] = []
+        result = self._run(_APP_DICT, objects)
+        assert result.exit_code == 1
+        assert "❌ ResourceSetInputProvider giantswarm/my-app: no Ready condition present" in result.output

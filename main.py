@@ -401,7 +401,8 @@ def migrate_cmd(name, namespace, context, dry_run, output_file, assume_yes, valu
         source_app = protect_from_deletion(source_app)
     docs = convert(source_app, catalog, resolution, pull_secret)
     gitops_docs = docs
-    if schedules:
+    wrap = bool(schedules) or bool(release_chart)
+    if wrap:
         gitops_docs = wrap_source(docs[0], docs[1]["spec"].get("serviceAccountName"), schedules) + docs[1:]
     yaml_str = _to_yaml_str(gitops_docs)
     _dump_highlighted(yaml_str)
@@ -434,7 +435,7 @@ def migrate_cmd(name, namespace, context, dry_run, output_file, assume_yes, valu
         migrator.ApplyFluxResources(api, docs),
         migrator.MonitorHelmRelease(api, docs[1], console=console),
     ]
-    if schedules:
+    if wrap:
         wrapped = gitops_docs[:2]
         steps += [
             migrator.ApplyWrappedSource(api, wrapped),
