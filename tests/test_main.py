@@ -1564,12 +1564,24 @@ class TestScheduleFlag:
         "0 8 * * 1-5;3m59s",
         "0 8 * * 1-5;8 hours",
         "0 8 * * 1-5;8h;Mars/Olympus",
+        "60 8 * * 1-5;8h",
+        "0 24 * * 1-5;8h",
+        "0 8 0 * *;8h",
+        "0 8 * 13 *;8h",
+        "0 8 * * 8;8h",
+        "*/0 8 * * *;8h",
+        "0 17-8 * * *;8h",
+        "0 8 * * FOO;8h",
     ])
     def test_bad_schedule_is_a_usage_error(self, schedule):
         result = self._run("--dry-run", "--schedule", schedule)
         assert result.exit_code == 2
         assert "--schedule" in result.output
         assert schedule in result.output
+
+    def test_schedule_accepts_ranges_lists_steps_and_names(self, tmp_path):
+        result = self._run("--dry-run", "--schedule", "*/15 8-17/2 1,15 JAN-DEC MON-FRI;8h")
+        assert result.exit_code == 0, result.output
 
     def test_schedule_on_a_helm_repository_app_is_an_error(self):
         helm_catalog = {**_CATALOG_DICT, "spec": {"repositories": [{"type": "helm", "URL": "https://charts.example.io"}]}}
