@@ -1595,12 +1595,24 @@ class TestScheduleFlag:
         "0 8 * * 1-5;3m59s",
         "0 8 * * 1-5;8 hours",
         "0 8 * * 1-5;8h;Mars/Olympus",
+        "60 8 * * 1-5;8h",
+        "0 24 * * 1-5;8h",
+        "0 8 0 * *;8h",
+        "0 8 * 13 *;8h",
+        "0 8 * * 8;8h",
+        "*/0 8 * * *;8h",
+        "0 17-8 * * *;8h",
+        "0 8 * * FOO;8h",
     ])
     def test_bad_schedule_is_a_usage_error(self, schedule):
         result = self._run("--dry-run", "--schedule", schedule)
         assert result.exit_code == 2
         assert "--schedule" in result.output
         assert schedule in result.output
+
+    def test_schedule_accepts_ranges_lists_steps_and_names(self, tmp_path):
+        result = self._run("--dry-run", "--schedule", "*/15 8-17/2 1,15 JAN-DEC MON-FRI;8h")
+        assert result.exit_code == 0, result.output
 
     def test_schedule_on_a_helm_repository_app_is_an_error(self):
         helm_catalog = {**_CATALOG_DICT, "spec": {"repositories": [{"type": "helm", "URL": "https://charts.example.io"}]}}
@@ -1621,7 +1633,7 @@ def _live_objects(exported_tag="1.2.3", rset_ready=True):
         "resourcesets": {"status": {"conditions": _READY if rset_ready else [
             {"type": "Ready", "status": "False", "reason": "Progressing"}]}},
         "ocirepositories": {"status": {"conditions": _READY, "artifact": {"revision": "1.2.3@sha256:abc"}}},
-        "helmreleases": {"status": {"conditions": _READY}},
+        "helmreleases": {"status": {"conditions": _READY, "lastAttemptedRevision": "1.2.3"}},
     }
 
 
@@ -1683,6 +1695,13 @@ class TestLiveWrappedSource:
         result, _ = self._run(self._api(objects))
         assert result.exit_code == 1
         assert "serves revision 1.2.4@sha256:def, expected 1.2.3" in result.output
+
+    def test_upgraded_helm_release_fails(self):
+        objects = _live_objects()
+        objects["helmreleases"]["status"]["lastAttemptedRevision"] = "1.2.4"
+        result, _ = self._run(self._api(objects))
+        assert result.exit_code == 1
+        assert "HelmRelease giantswarm/my-app: attempted chart 1.2.4, expected 1.2.3" in result.output
 
     def test_applies_rsip_then_resourceset_after_the_helm_release(self):
         result, paths = self._run(self._api(_live_objects()))

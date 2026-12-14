@@ -1,6 +1,20 @@
 # Changelog
 
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
 ## [Unreleased]
+
+### Added
+
+- Add `migrate --schedule 'CRON;WINDOW[;TZ]'`: it writes a wrapped source (a ResourceSetInputProvider and a ResourceSet that render the OCIRepository) for git, so version changes apply only inside the schedule windows.
+- A live `migrate --schedule` applies and monitors the wrapped source, and reverts it when a later step fails.
+
+### Changed
+
+- `migrate` refuses an App CR with an active `app-operator.giantswarm.io/cordon-until`; a wrapped source replaces the cordon.
 
 ### Fixed
 
