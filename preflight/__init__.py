@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timezone
 
 from converter import catalog_has_oci
@@ -218,7 +219,12 @@ def check_cordon(app: dict, catalog: dict) -> list[PreflightIssue]:
     if until is None:
         return []
     try:
-        expiry = datetime.fromisoformat(until)
+        if not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
+            r"(?:\.[0-9]+)?(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])", until,
+        ):
+            raise ValueError
+        expiry = datetime.fromisoformat(until.upper())
     except ValueError:
         expiry = None
     if expiry is None or expiry.tzinfo is None:
