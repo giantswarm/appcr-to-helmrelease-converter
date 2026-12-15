@@ -5,36 +5,44 @@ RSIP selects the chart version, and the ResourceSet renders the OCIRepository
 at that version. Both commands check that the RSIP initially exports the
 running tag before the ResourceSet takes over (ADRs 0037–0040).
 
-- `migrate` and `wrap-source` with a `ref.tag` source select an exact version.
+- `migrate` and `wrap-source` with a `ref.tag` source lock the RSIP to the
+  running version with `spec.filter.includeTag`, for example `^1\.2\.3$`.
+  `spec.filter.semver: ">=0.0.0"` selects nothing: it only makes the RSIP sort
+  tags by version, not alphabetically. A pre-release tag gets `">=0.0.0-0"`.
 - `wrap-source` preserves an existing `ref.semver` range and its tag filter.
   With `1.x` and no schedule, the source continues to follow new matching
-  releases. To pin it, set `spec.filter.semver` on the RSIP in your GitOps
-  repository to the exact running version, for example `1.2.3`.
+  releases. To pin it, set `spec.filter.includeTag` on the RSIP in your GitOps
+  repository to the exact running version, for example `^1\.2\.3$`.
 
-## Change the version range
+## Allow automatic upgrades
 
-The RSIP follows the convention for SemVer-based automatic upgrades:
-
-| OCIRepository field | RSIP field | Meaning |
-| --- | --- | --- |
-| `spec.ref.semver` | `spec.filter.semver` | SemVer range. |
-| `spec.ref.semverFilter` | `spec.filter.includeTag` | Optional RE2 regex. |
-
+The RSIP exports the highest version that matches both `spec.filter.includeTag`
+(an RE2 regex) and `spec.filter.semver` (a Masterminds range).
 `spec.filter.limit` stays `1`: the ResourceSet renders one tag.
 
 1. Find the RSIP of the app in your gitops repository.
-2. Change `spec.filter.semver`. Examples:
-   - `1.2.3`: an exact version.
-   - `1.2.x`: patch releases of 1.2.
-   - `1.x`: minor and patch releases of 1.
-   - `>=1.2.3-0 <2.0.0-0`: the same as `1.x` from 1.2.3, pre-releases included.
-3. Add or change `spec.filter.includeTag` only if you need to select tags by name.
+2. Change `spec.filter.includeTag`. Examples:
+   - `^1\.2\.3$`: the exact version (the migration default).
+   - `^1\.2\.\d+$`: patch releases of 1.2.
+   - `^1\.\d+\.\d+$`: minor and patch releases of 1.
+3. Keep `spec.filter.semver: ">=0.0.0"`. Change it only to add a lower or upper
+   bound, for example `>=1.2.3 <2.0.0`. Without `semver`, the RSIP sorts tags
+   alphabetically and `1.9.0` is above `1.10.0`.
 4. Commit the change.
 
-The RSIP applies the regex before the Masterminds range and exports the
-highest matching tag. Without a schedule window, it
-does this at the next reconcile, at most `fluxcd.controlplane.io/reconcileEvery`
-later (10m by default). With schedule windows, it does this in the next window.
+Anchor the regex with `^` and `$`. The range `>=0.0.0` drops pre-release tags
+such as `1.2.4-abc123` even when the regex matches them. Without a schedule window,
+the RSIP exports the new version at the next reconcile, at most
+`fluxcd.controlplane.io/reconcileEvery` later (10m by default). With schedule
+windows, it does this in the next window.
+
+The `semver` and `semverFilter` fields of a wrapped `ref.semver` source map to
+the RSIP like this:
+
+| OCIRepository field | RSIP field |
+| --- | --- |
+| `spec.ref.semver` | `spec.filter.semver` |
+| `spec.ref.semverFilter` | `spec.filter.includeTag` |
 
 ## Add schedule windows
 
@@ -74,4 +82,4 @@ A wrapped source replaces the App CR cordon
 (`app-operator.giantswarm.io/cordon-until`). `migrate` stops when an App CR
 has an active cordon. Wait until it expires, or remove it, then migrate.
 To pause upgrades after the migration, keep the exact version in
-`spec.filter.semver`.
+`spec.filter.includeTag`.
