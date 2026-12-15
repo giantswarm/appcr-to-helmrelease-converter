@@ -1597,8 +1597,10 @@ _READY = [{"type": "Ready", "status": "True", "reason": "Succeeded"}]
 def _live_objects(exported_tag="1.2.3", rset_ready=True):
     """Live objects the mocked API serves by plural, as the controllers report them."""
     return {
-        "resourcesetinputproviders": {"status": {"conditions": _READY, "exportedInputs": [
-            {"id": "48955639", "tag": exported_tag, "digest": "sha256:abc"}]}},
+        "resourcesetinputproviders": {
+            "metadata": {"finalizers": ["fluxcd.controlplane.io/finalizer"]},
+            "status": {"conditions": _READY, "exportedInputs": [
+                {"id": "48955639", "tag": exported_tag, "digest": "sha256:abc"}]}},
         "resourcesets": {"status": {"conditions": _READY if rset_ready else [
             {"type": "Ready", "status": "False", "reason": "Progressing"}]}},
         "ocirepositories": {"status": {"conditions": _READY, "artifact": {"revision": "1.2.3@sha256:abc"}}},
@@ -1648,7 +1650,8 @@ class TestLiveWrappedSource:
         assert mc.index(next(c for c in mc if c[0] == "delete_namespaced_custom_object"
                              and c.kwargs["plural"] == "resourcesets")) < \
             mc.index(next(c for c in mc if c[0] == "patch_namespaced_custom_object"
-                          and c.kwargs["plural"] == "resourcesetinputproviders"))
+                          and c.kwargs["plural"] == "resourcesetinputproviders"
+                          and "labels" in c.kwargs["body"]["metadata"]))
 
     def test_stalled_resourceset_fails_fast(self):
         objects = _live_objects()
@@ -1677,6 +1680,69 @@ class TestLiveWrappedSource:
         assert result.exit_code == 0, result.output
         assert [p.rsplit("/", 2)[1] for p in paths] == [
             "ocirepositories", "helmreleases", "resourcesetinputproviders", "resourcesets"]
+
+    def _export_requests(self, api):
+        return [c.kwargs["body"]["metadata"]["annotations"]
+                for c in api.patch_namespaced_custom_object.call_args_list
+                if c.kwargs["plural"] == "resourcesetinputproviders"
+                and "reconcile.fluxcd.io/forceAt" in c.kwargs["body"]["metadata"].get("annotations", {})]
+
+    def test_forces_the_first_export_after_the_rsip_finalizer(self):
+        api = self._api(_live_objects())
+        result, _ = self._run(api)
+        assert result.exit_code == 0, result.output
+        [request] = self._export_requests(api)
+        # flux-operator forces a reconcile only when both carry the same new value.
+        assert request["reconcile.fluxcd.io/requestedAt"] == request["reconcile.fluxcd.io/forceAt"]
+        assert request["reconcile.fluxcd.io/forceAt"]
+
+    def test_rsip_without_finalizer_times_out_and_reverts(self):
+        objects = _live_objects()
+        del objects["resourcesetinputproviders"]["metadata"]
+        api = self._api(objects)
+        result, _ = self._run(api)
+        assert result.exit_code == 1
+        assert "timed out waiting for flux-operator to take over ResourceSetInputProvider giantswarm/my-app" in result.output
+        assert not self._export_requests(api)
+        deleted = [c.kwargs["plural"] for c in api.delete_namespaced_custom_object.call_args_list]
+        assert deleted[:2] == ["resourcesets", "resourcesetinputproviders"]
+
+    def test_export_request_error_fails(self):
+        api = self._api(_live_objects())
+
+        def patch_(**kw):
+            if "reconcile.fluxcd.io/forceAt" in kw["body"]["metadata"].get("annotations", {}):
+                raise ApiException(status=403, reason="Forbidden")
+        api.patch_namespaced_custom_object.side_effect = patch_
+        result, _ = self._run(api)
+        assert result.exit_code == 1
+        assert "failed to request the first export from ResourceSetInputProvider giantswarm/my-app" in result.output
+
+    def test_export_request_error_with_a_failed_revert_reports_both(self):
+        api = self._api(_live_objects())
+
+        def patch_(**kw):
+            if "reconcile.fluxcd.io/forceAt" in kw["body"]["metadata"].get("annotations", {}):
+                raise ApiException(status=403, reason="Forbidden")
+        api.patch_namespaced_custom_object.side_effect = patch_
+        api.delete_namespaced_custom_object.side_effect = ApiException(status=500, reason="Internal Server Error")
+        result, _ = self._run(api)
+        assert result.exit_code == 1
+        assert "failed to request the first export" in result.output
+        assert "reverting also failed: failed to disable and delete ResourceSet giantswarm/my-app" in result.output
+
+    def test_get_error_before_the_export_request_fails(self):
+        api = self._api(_live_objects())
+        get = api.get_namespaced_custom_object.side_effect
+
+        def get_(**kw):
+            if kw["plural"] == "resourcesetinputproviders":
+                raise ApiException(status=500, reason="Internal Server Error")
+            return get(**kw)
+        api.get_namespaced_custom_object.side_effect = get_
+        result, _ = self._run(api)
+        assert result.exit_code == 1
+        assert "failed to get ResourceSetInputProvider giantswarm/my-app" in result.output
 
     def test_stuck_resourceset_keeps_the_rsip(self):
         api = self._api(_live_objects(exported_tag="1.2.4"))
@@ -1719,7 +1785,7 @@ class TestLiveWrappedSource:
         get = api.get_namespaced_custom_object.side_effect
 
         def failing_get(**kw):
-            if kw["plural"] == "resourcesetinputproviders" and "resourcesets" in objects:
+            if kw["plural"] == "resourcesetinputproviders" and self._export_requests(api):
                 raise ApiException(status=403, reason="Forbidden")
             return get(**kw)
         api.get_namespaced_custom_object.side_effect = failing_get
