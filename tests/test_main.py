@@ -1211,6 +1211,8 @@ def _cluster_fetch_result(app=_CLUSTER_APP, crds=_FLUX_OPERATOR_CRDS, **facts):
 
 
 
+_RSIP_FINALIZER = "fluxcd.controlplane.io/finalizer"
+
 # One status that every kind of a wrapped cluster chart reports when it is Ready at 34.0.0.
 _WRAPPED_CLUSTER_STATUS = {
     "conditions": [{"type": "Ready", "status": "True", "reason": "InstallSucceeded"}],
@@ -1300,7 +1302,7 @@ class TestReleaseChartSubstitution:
     def test_flux_managed_cleanup_message_mentions_release_version(self):
         mock_api = MagicMock()
         mock_api.get_namespaced_custom_object.return_value = {
-            "metadata": {"annotations": {}, "finalizers": []},
+            "metadata": {"annotations": {}, "finalizers": [_RSIP_FINALIZER]},
             "status": _WRAPPED_CLUSTER_STATUS,
         }
         with patch("fetcher.fetch", return_value=_cluster_fetch_result(app=_CLUSTER_APP_FLUX)), \
@@ -1315,7 +1317,7 @@ class TestReleaseChartSubstitution:
     def _non_flux_run(self, input_text, leftovers=None, find_error=None, remove_error=None):
         mock_api = MagicMock()
         mock_api.get_namespaced_custom_object.return_value = {
-            "metadata": {"annotations": {}, "finalizers": []},
+            "metadata": {"annotations": {}, "finalizers": [_RSIP_FINALIZER]},
             "status": _WRAPPED_CLUSTER_STATUS,
         }
         find = MagicMock(side_effect=find_error, return_value=[_leftover()] if leftovers is None else leftovers)
@@ -1835,7 +1837,7 @@ class TestCleanupWrappedSource:
         return {
             "apps": app,
             "helmreleases": {"metadata": dict(meta), "spec": {}, "status": {"conditions": _READY}},
-            "resourcesetinputproviders": {"metadata": dict(meta), "status": {
+            "resourcesetinputproviders": {"metadata": {**meta, "finalizers": [_RSIP_FINALIZER]}, "status": {
                 "conditions": _READY, "exportedInputs": [{"id": "48955639", "tag": "1.2.3"}]}},
             "resourcesets": {"metadata": dict(meta), "status": {"conditions": _READY}},
             "ocirepositories": {"status": {"conditions": _READY, "artifact": {"revision": "1.2.3@sha256:abc"}}},
