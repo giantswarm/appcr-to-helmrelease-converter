@@ -47,7 +47,21 @@ class TestInputProvider:
             rsip["spec"]["url"]
             == "oci://gsoci.azurecr.io/charts/giantswarm/release-aws"
         )
-        assert rsip["spec"]["filter"] == {"semver": "31.1.2", "limit": 1}
+        # includeTag locks the version; semver only sorts, so a wider includeTag picks the highest.
+        assert rsip["spec"]["filter"] == {
+            "semver": ">=0.0.0",
+            "includeTag": "^31\\.1\\.2$",
+            "limit": 1,
+        }
+
+    def test_pins_a_pre_release_tag(self):
+        rsip = _rsip(wrap_source(_oci_repo(ref={"tag": "1.2.3-rc.1+build"})))
+        # A range without a pre-release part never matches a pre-release tag.
+        assert rsip["spec"]["filter"] == {
+            "semver": ">=0.0.0-0",
+            "includeTag": "^1\\.2\\.3-rc\\.1\\+build$",
+            "limit": 1,
+        }
 
     def test_keeps_the_semver_range_of_the_source(self):
         rsip = _rsip(
@@ -60,6 +74,10 @@ class TestInputProvider:
             "includeTag": "^31\\.1\\.[0-9]+$",
             "limit": 1,
         }
+
+    def test_keeps_a_semver_range_without_a_tag_filter(self):
+        rsip = _rsip(wrap_source(_oci_repo(ref={"semver": "31.x"})))
+        assert rsip["spec"]["filter"] == {"semver": "31.x", "limit": 1}
 
     def test_lists_tags_with_the_source_pull_secret(self):
         assert _rsip(wrap_source(_oci_repo(secret_ref="gsoci-pull")))["spec"][
@@ -205,7 +223,7 @@ class TestWrapsConvertOutput:
             rsip["spec"]["url"]
             == "oci://gsoci.azurecr.io/charts/giantswarm/release-aws"
         )
-        assert rsip["spec"]["filter"]["semver"] == "31.1.2"
+        assert rsip["spec"]["filter"]["includeTag"] == "^31\\.1\\.2$"
         assert rsip["spec"]["secretRef"] == {"name": "gsoci-pull"}
         assert rset["spec"]["serviceAccountName"] == "automation"
         [rendered] = rset["spec"]["resources"]
