@@ -228,7 +228,8 @@ class MonitorWrappedSource(MigrationStep):
 
         def check(obj: dict) -> None:
             attempted = (obj.get("status") or {}).get("lastAttemptedRevision")
-            if attempted != expected:
+            # helm-controller replaces the build metadata with the OCI digest: compare the core version.
+            if (attempted or "").split("+", 1)[0] != expected.split("+", 1)[0]:
                 # An upgrade never goes back by itself: fail now, not at the timeout.
                 raise MigratorError(
                     f"HelmRelease {meta.get('namespace')}/{meta.get('name')}: "
