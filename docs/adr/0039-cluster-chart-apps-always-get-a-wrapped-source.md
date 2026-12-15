@@ -38,4 +38,4 @@ OCIRepository and the HelmRelease all carry it.
 ## Consequences
 
 - Each Cluster chart app needs Flux Operator with RSIP `spec.schedule`.
-- An upgrade of a Cluster chart is a change of the RSIP `filter.semver` in git.
+- An upgrade of a Cluster chart is a change of the RSIP `filter.includeTag` in git.

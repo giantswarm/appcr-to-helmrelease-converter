@@ -1243,7 +1243,7 @@ class TestReleaseChartSubstitution:
         with patch("fetcher.fetch", return_value=_cluster_fetch_result()):
             result = self._run(["--dry-run"])
         assert "url: oci://gsoci.azurecr.io/charts/giantswarm/release-aws" in result.output
-        assert "semver: 34.0.0" in result.output
+        assert "includeTag: ^34\\.0\\.0$" in result.output
         assert "cluster-aws" not in result.output.split("Generated Flux resources")[1]
 
     def test_names_are_untouched(self):
@@ -1270,7 +1270,7 @@ class TestReleaseChartSubstitution:
         assert result.exit_code == 0, result.output
         rsip, rset, hr = yaml.safe_load_all(out.read_text())
         assert [rsip["kind"], rset["kind"], hr["kind"]] == ["ResourceSetInputProvider", "ResourceSet", "HelmRelease"]
-        assert rsip["spec"]["filter"]["semver"] == "34.0.0"
+        assert rsip["spec"]["filter"]["includeTag"] == "^34\\.0\\.0$"
         assert "schedule" not in rsip["spec"]
 
     def test_cluster_chart_needs_the_flux_operator_crds(self):
@@ -1582,7 +1582,7 @@ class TestScheduleFlag:
         docs = self._gitops_docs(tmp_path, "0 8 * * 1-5;8h;Europe/Berlin")
         assert [d["kind"] for d in docs] == ["ResourceSetInputProvider", "ResourceSet", "HelmRelease"]
         assert docs[0]["spec"]["schedule"] == [{"cron": "0 8 * * 1-5", "window": "8h", "timeZone": "Europe/Berlin"}]
-        assert docs[0]["spec"]["filter"]["semver"] == "1.2.3"
+        assert docs[0]["spec"]["filter"]["includeTag"] == "^1\\.2\\.3$"
 
     def test_schedule_time_zone_defaults_to_utc(self, tmp_path):
         docs = self._gitops_docs(tmp_path, "0 2 * * 6;4h", "0 2 * * 0;4h")
