@@ -1,3 +1,4 @@
+import re
 from collections import OrderedDict
 from typing import Any
 
@@ -19,6 +20,21 @@ def _metadata(source_meta: dict, **annotations: str) -> OrderedDict:
     return meta
 
 
+def _pinned_tag_filter(tag: str) -> OrderedDict:
+    """includeTag locks the tag; a wider regex in git later allows upgrades.
+
+    semver selects nothing here: it makes flux-operator sort by version, not
+    alphabetically, so a wider includeTag exports the highest version.
+    A range without a pre-release part never matches a pre-release tag.
+    """
+    return OrderedDict(
+        [
+            ("semver", ">=0.0.0-0" if "-" in tag.split("+", 1)[0] else ">=0.0.0"),
+            ("includeTag", "^" + re.sub(r"[^0-9A-Za-z_-]", lambda m: "\\" + m.group(), tag) + "$"),
+        ]
+    )
+
+
 def wrap_source(
     oci_repository: dict,
     service_account: str | None = None,
@@ -28,10 +44,13 @@ def wrap_source(
     spec = oci_repository["spec"]
     name, namespace = meta["name"], meta["namespace"]
     ref = spec["ref"]
-    # A pinned tag becomes an exact range; a semver source keeps its range and tag filter.
-    version_filter = OrderedDict([("semver", ref.get("semver", ref.get("tag")))])
-    if "semverFilter" in ref:
-        version_filter["includeTag"] = ref["semverFilter"]
+    if "semver" in ref:
+        # A semver source keeps its range and tag filter.
+        version_filter = OrderedDict([("semver", ref["semver"])])
+        if "semverFilter" in ref:
+            version_filter["includeTag"] = ref["semverFilter"]
+    else:
+        version_filter = _pinned_tag_filter(ref["tag"])
     version_filter["limit"] = 1
     rsip_spec = OrderedDict(
         [
