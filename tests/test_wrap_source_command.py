@@ -137,7 +137,11 @@ class TestWrapSourceOutput:
         rsip, rset = yaml.safe_load_all(out.read_text())
         assert rsip["kind"] == "ResourceSetInputProvider"
         assert rsip["spec"]["url"] == "oci://gsoci.azurecr.io/charts/giantswarm/my-app"
-        assert rsip["spec"]["filter"] == {"semver": "1.2.3", "limit": 1}
+        assert rsip["spec"]["filter"] == {
+            "semver": ">=0.0.0",
+            "includeTag": "^1\\.2\\.3$",
+            "limit": 1,
+        }
         assert rsip["spec"]["secretRef"] == {"name": "pull-secret"}
         assert "schedule" not in rsip["spec"]
         assert rset["spec"]["serviceAccountName"] == "automation"
