@@ -1,5 +1,5 @@
 import copy
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 import yaml
@@ -74,7 +74,7 @@ def _api(
         "ocirepositories": oci,
         "helmreleases": _HR,
         "resourcesetinputproviders": {
-            "metadata": {"labels": _FLUX_LABELS},
+            "metadata": {"labels": _FLUX_LABELS, "finalizers": ["fluxcd.controlplane.io/finalizer"]},
             "status": {
                 "conditions": _READY,
                 "exportedInputs": [{"id": "1", "tag": exported}],
@@ -113,6 +113,15 @@ def _run(api, args=(), crds=_FLUX_OPERATOR_CRDS, input_text=None):
             input=input_text,
         )
     return result, api.create_namespaced_custom_object
+
+
+def _is_export_request(c) -> bool:
+    return "reconcile.fluxcd.io/forceAt" in c.kwargs["body"]["metadata"].get("annotations", {})
+
+
+def _state_patches(api):
+    """Patches that change state; the forced first export of the RSIP is not one."""
+    return [c for c in api.patch_namespaced_custom_object.call_args_list if not _is_export_request(c)]
 
 
 def _applied_kinds(create):
@@ -252,7 +261,10 @@ class TestWrapSourceLive:
         api = _api()
         result, create = _run(api, ["-y"])
         assert result.exit_code == 0, result.output
-        api.patch_namespaced_custom_object.assert_called_once_with(
+        [export] = [c for c in api.patch_namespaced_custom_object.call_args_list if _is_export_request(c)]
+        assert export.kwargs["plural"] == "resourcesetinputproviders"
+        [patch_] = _state_patches(api)
+        assert patch_ == call(
             group="source.toolkit.fluxcd.io",
             version="v1",
             namespace="org-acme",
@@ -348,7 +360,7 @@ class TestWrapSourceLive:
             return get(**kw)
 
         def patch_object(**kw: object) -> None:
-            if kw["plural"] == failure:
+            if kw["plural"] == failure and "annotations" not in kw["body"]["metadata"]:
                 raise ApiException(status=403)
 
         api.get_namespaced_custom_object.side_effect = read
@@ -357,7 +369,7 @@ class TestWrapSourceLive:
         result, _ = _run(api, ["-y"])
         assert result.exit_code == 1, result.output
         assert "timed out waiting for HelmRelease" in result.output
-        patches = api.patch_namespaced_custom_object.call_args_list
+        patches = _state_patches(api)
         assert [c.kwargs["plural"] for c in patches] == [
             "resourcesets", "ocirepositories", "resourcesetinputproviders"
         ]
@@ -376,7 +388,7 @@ class TestWrapSourceLive:
         api = _api(oci)
         result, create = _run(api, ["-y"])
         assert result.exit_code == 0, result.output
-        api.patch_namespaced_custom_object.assert_not_called()
+        assert not _state_patches(api)
         assert _applied_kinds(create) == ["ResourceSetInputProvider", "ResourceSet"]
         assert "--check" not in result.output
 
