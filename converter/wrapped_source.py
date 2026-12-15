@@ -5,8 +5,6 @@ _API_VERSION = "fluxcd.controlplane.io/v1"
 _RSIP_KIND = "ResourceSetInputProvider"
 # An empty export renders nothing, and the ResourceSet then garbage-collects the source.
 _EXPORT_NOT_EMPTY = "has(status.exportedInputs) && size(status.exportedInputs) > 0"
-# The same token in requestedAt and forceAt runs the first export also outside a schedule window.
-_DAY_0_TOKEN = "appcr-to-helmrelease-converter"
 
 
 def _metadata(source_meta: dict, **annotations: str) -> OrderedDict:
@@ -54,11 +52,7 @@ def wrap_source(
                 "metadata",
                 _metadata(
                     meta,
-                    **{
-                        "fluxcd.controlplane.io/reconcileEvery": spec["interval"],
-                        "reconcile.fluxcd.io/requestedAt": _DAY_0_TOKEN,
-                        "reconcile.fluxcd.io/forceAt": _DAY_0_TOKEN,
-                    },
+                    **{"fluxcd.controlplane.io/reconcileEvery": spec["interval"]},
                 ),
             ),
             ("spec", rsip_spec),

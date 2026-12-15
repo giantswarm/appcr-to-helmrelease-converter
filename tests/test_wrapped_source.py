@@ -69,15 +69,12 @@ class TestInputProvider:
     def test_no_pull_secret_no_secret_ref(self):
         assert "secretRef" not in _rsip(wrap_source(_oci_repo()))["spec"]
 
-    def test_polls_like_the_source_and_exports_once_on_creation(self):
+    def test_polls_like_the_source_without_a_force_request(self):
         annotations = _rsip(wrap_source(_oci_repo()))["metadata"]["annotations"]
         assert annotations["fluxcd.controlplane.io/reconcileEvery"] == "10m"
-        # The same token in both makes the first export run also outside a schedule window.
-        assert (
-            annotations["reconcile.fluxcd.io/requestedAt"]
-            == annotations["reconcile.fluxcd.io/forceAt"]
-        )
-        assert annotations["reconcile.fluxcd.io/requestedAt"]
+        # flux-operator marks a request that is in the creation manifest as handled
+        # before it can force an export, so the live migration requests it later.
+        assert not [k for k in annotations if k.startswith("reconcile.fluxcd.io/")]
 
 
 def _rset(docs):
