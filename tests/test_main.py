@@ -1638,7 +1638,8 @@ def _live_objects(exported_tag="1.2.3", rset_ready=True):
         "resourcesets": {"status": {"conditions": _READY if rset_ready else [
             {"type": "Ready", "status": "False", "reason": "Progressing"}]}},
         "ocirepositories": {"status": {"conditions": _READY, "artifact": {"revision": "1.2.3@sha256:abc"}}},
-        "helmreleases": {"status": {"conditions": _READY, "lastAttemptedRevision": "1.2.3"}},
+        # helm-controller sets the OCI digest as build metadata of the chart version.
+        "helmreleases": {"status": {"conditions": _READY, "lastAttemptedRevision": "1.2.3+0ffc5f492198"}},
     }
 
 
@@ -1712,10 +1713,10 @@ class TestLiveWrappedSource:
 
     def test_upgraded_helm_release_fails(self):
         objects = _live_objects()
-        objects["helmreleases"]["status"]["lastAttemptedRevision"] = "1.2.4"
+        objects["helmreleases"]["status"]["lastAttemptedRevision"] = "1.2.4+1a2b3c4d5e6f"
         result, _ = self._run(self._api(objects))
         assert result.exit_code == 1
-        assert "HelmRelease giantswarm/my-app: attempted chart 1.2.4, expected 1.2.3" in result.output
+        assert "HelmRelease giantswarm/my-app: attempted chart 1.2.4+1a2b3c4d5e6f, expected 1.2.3" in result.output
 
     def test_applies_rsip_then_resourceset_after_the_helm_release(self):
         api = self._api(_live_objects())
