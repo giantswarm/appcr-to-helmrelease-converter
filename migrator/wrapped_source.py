@@ -1,4 +1,5 @@
 import time
+from datetime import datetime, timezone
 
 from kubernetes import client
 from kubernetes.client.exceptions import ApiException
@@ -39,12 +40,56 @@ def _condition(obj: dict, ctype: str) -> dict:
     return {}
 
 
+_RSIP_FINALIZER = "fluxcd.controlplane.io/finalizer"
+
+
+def _request_first_export(api: client.CustomObjectsApi, rsip: dict) -> None:
+    """Forces the first export, also outside a schedule window. flux-operator marks a request
+    that is already there as handled in its finalizer pass, so the request comes after it."""
+    kind, group, version, plural, ns, name = _ref(rsip)
+    for _ in range(int(_POLL_TIMEOUT_S / _POLL_INTERVAL_S)):
+        try:
+            obj = api.get_namespaced_custom_object(
+                group=group, version=version, namespace=ns, plural=plural, name=name,
+            )
+        except ApiException as e:
+            raise MigratorError(f"failed to get {kind} {ns}/{name}: {_api_message(e)}") from e
+        if _RSIP_FINALIZER in ((obj.get("metadata") or {}).get("finalizers") or []):
+            token = datetime.now(timezone.utc).isoformat()
+            try:
+                api.patch_namespaced_custom_object(
+                    group=group, version=version, namespace=ns, plural=plural, name=name,
+                    body={"metadata": {"annotations": {
+                        "reconcile.fluxcd.io/requestedAt": token, "reconcile.fluxcd.io/forceAt": token,
+                    }}},
+                )
+            except ApiException as e:
+                raise MigratorError(
+                    f"failed to request the first export from {kind} {ns}/{name}: {_api_message(e)}"
+                ) from e
+            return
+        time.sleep(_POLL_INTERVAL_S)
+    raise MigratorError(f"timed out waiting for flux-operator to take over {kind} {ns}/{name}")
+
+
 class ApplyWrappedSource(ApplyFluxResources):
     """Server-side applies the RSIP, then the ResourceSet that adopts the live OCIRepository."""
 
     def __init__(self, api: client.CustomObjectsApi, wrapped: list):
         super().__init__(api, wrapped)
         self._rsip, self._rset = wrapped
+
+    def apply(self) -> None:
+        super().apply()
+        try:
+            _request_first_export(self._api, self._rsip)
+        except MigratorError as e:
+            # The runner reverts completed steps only, and this one applied both objects.
+            try:
+                self.revert()
+            except MigratorError as revert_err:
+                raise MigratorError(f"{e}; reverting also failed: {revert_err}") from e
+            raise
 
     @property
     def description(self) -> str:
