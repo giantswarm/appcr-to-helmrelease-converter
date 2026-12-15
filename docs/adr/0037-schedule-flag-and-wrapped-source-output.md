@@ -31,8 +31,11 @@ repository: only an OCIRepository can be wrapped.
 
 With `--schedule`, the printed and `--output` YAML is the RSIP, the
 ResourceSet and the HelmRelease, without a top-level OCIRepository. This is the
-shape for git. The RSIP pins `filter.semver` to the exact App CR version, so
-the migration never changes the version.
+shape for git. The RSIP `filter.includeTag` matches only the exact App CR
+version (`^1\.2\.3$`), so the migration never changes the version.
+`filter.semver: ">=0.0.0"` selects nothing; it only makes flux-operator sort
+tags by version, not alphabetically. To allow upgrades later, change
+`includeTag` in git to a wider regex, for example `^1\.2\.\d+$`.
 
 A live run with `--schedule` stops with an error after the dry-run exit and
 before any change. The live wrap steps come in a later change.
