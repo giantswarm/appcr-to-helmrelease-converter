@@ -61,10 +61,12 @@ at once.
 
 ## Apply a version now, outside a window
 
-The RSIP carries `reconcile.fluxcd.io/requestedAt` and
-`reconcile.fluxcd.io/forceAt` with the same value. The converter uses them for
-the first export. Set both to the same new value, for example the current
-time, and commit. The RSIP then exports once, outside the window.
+Set `reconcile.fluxcd.io/requestedAt` and `reconcile.fluxcd.io/forceAt` on
+the RSIP to the same new value, for example the current time, and commit. The
+RSIP then exports once, outside the window. The converter sends the same
+request for the first export, after flux-operator takes over the new RSIP:
+flux-operator ignores a request that is already in the manifest that creates
+the RSIP.
 
 ## Remove the cordon
 
