@@ -14,6 +14,7 @@ from . import (
     _POLL_TIMEOUT_S,
     MigrationStep,
     MigratorError,
+    RevertBlocked,
     _api_message,
 )
 from .apply_flux_resources import _SOURCE_META, _UNPROTECT, ApplyFluxResources
@@ -116,17 +117,19 @@ class ApplyWrappedSource(ApplyFluxResources):
             gone = e.status == 404
             if not gone:
                 errors.append(f"failed to disable and delete {kind} {ns}/{name}: {_api_message(e)}")
-        if gone:
-            kind, group, version, plural, ns, name = _ref(self._rsip)
-            try:
-                self._api.patch_namespaced_custom_object(
-                    group=group, version=version, namespace=ns, plural=plural, name=name, body=_UNPROTECT,
-                )
-                self._api.delete_namespaced_custom_object(
-                    group=group, version=version, namespace=ns, plural=plural, name=name,
-                )
-            except ApiException as e:
-                errors.append(f"failed to delete {kind} {ns}/{name}: {_api_message(e)}")
+        if not gone:
+            # The ResourceSet still applies the OCIRepository: deleting it in an earlier step only starts a fight.
+            raise RevertBlocked("; ".join(errors))
+        kind, group, version, plural, ns, name = _ref(self._rsip)
+        try:
+            self._api.patch_namespaced_custom_object(
+                group=group, version=version, namespace=ns, plural=plural, name=name, body=_UNPROTECT,
+            )
+            self._api.delete_namespaced_custom_object(
+                group=group, version=version, namespace=ns, plural=plural, name=name,
+            )
+        except ApiException as e:
+            errors.append(f"failed to delete {kind} {ns}/{name}: {_api_message(e)}")
         if errors:
             raise MigratorError("; ".join(errors))
 

@@ -1752,7 +1752,7 @@ class TestLiveWrappedSource:
         assert result.exit_code == 1
         assert "timed out waiting for ResourceSet giantswarm/my-app to be deleted" in result.output
         deleted = [c.kwargs["plural"] for c in api.delete_namespaced_custom_object.call_args_list]
-        assert "resourcesetinputproviders" not in deleted
+        assert deleted == ["resourcesets"]
 
     def test_resourceset_delete_error_keeps_the_rsip(self):
         api = self._api(_live_objects(exported_tag="1.2.4"))
@@ -1765,7 +1765,11 @@ class TestLiveWrappedSource:
         assert result.exit_code == 1
         assert "failed to disable and delete ResourceSet giantswarm/my-app" in result.output
         deleted = [c.kwargs["plural"] for c in api.delete_namespaced_custom_object.call_args_list]
-        assert "resourcesetinputproviders" not in deleted
+        assert deleted == ["resourcesets"]
+        # A live ResourceSet applies the OCIRepository again: the earlier steps stay as they are.
+        not_reverted = result.output.split("the revert stopped; not reverted:")[1]
+        assert "Apply OCIRepository and HelmRelease" in not_reverted
+        assert "Annotate App CR giantswarm/my-app" in not_reverted
 
     def test_rsip_delete_error_is_reported(self):
         objects = _live_objects(exported_tag="1.2.4")
