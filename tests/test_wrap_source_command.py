@@ -127,12 +127,13 @@ def _run(api, args=(), crds=_FLUX_OPERATOR_CRDS, input_text=None):
 
 
 def _is_export_request(c) -> bool:
-    return "reconcile.fluxcd.io/forceAt" in c.kwargs["body"]["metadata"].get("annotations", {})
+    return bool(c.kwargs["body"]["metadata"].get("annotations", {}).get("reconcile.fluxcd.io/forceAt"))
 
 
 def _state_patches(api):
-    """Patches that change state; the forced first export of the RSIP is not one."""
-    return [c for c in api.patch_namespaced_custom_object.call_args_list if not _is_export_request(c)]
+    """Patches that change state; the export request of the RSIP and its removal are not."""
+    return [c for c in api.patch_namespaced_custom_object.call_args_list
+            if "reconcile.fluxcd.io/forceAt" not in c.kwargs["body"]["metadata"].get("annotations", {})]
 
 
 def _applied_kinds(create):
@@ -294,6 +295,8 @@ class TestWrapSourceLive:
         assert _applied_kinds(create) == ["ResourceSetInputProvider", "ResourceSet"]
         assert "Monitor the wrapped source at 1.2.3" in result.output
         assert "wrap-source --name my-app --namespace org-acme --check" in result.output
+        assert api.patch_namespaced_custom_object.call_args_list[-1].kwargs["body"] == {"metadata": {"annotations": {
+            "reconcile.fluxcd.io/requestedAt": None, "reconcile.fluxcd.io/forceAt": None}}}
 
     def test_declined_prompt_changes_nothing(self):
         api = _api()
