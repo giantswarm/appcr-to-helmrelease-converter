@@ -251,13 +251,13 @@ def _cron_value(token: str, low: int, names: list) -> int | None:
 
 def _cron_field_ok(field: str, low: int, high: int, names: list) -> bool:
     for part in field.split(","):
-        span, _, step = part.partition("/")
-        if step and not (step.isdigit() and int(step) > 0):
+        span, slash, step = part.partition("/")
+        if slash and not (step.isdigit() and int(step) > 0):
             return False
         if span in ("*", "?"):
             continue
-        first, _, last = span.partition("-")
-        start, end = _cron_value(first, low, names), _cron_value(last or first, low, names)
+        first, dash, last = span.partition("-")
+        start, end = _cron_value(first, low, names), _cron_value(last if dash else first, low, names)
         if start is None or end is None or not low <= start <= end <= high:
             return False
     return True

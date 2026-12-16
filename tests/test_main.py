@@ -1541,6 +1541,9 @@ class TestScheduleFlag:
         "*/0 8 * * *;8h",
         "0 17-8 * * *;8h",
         "0 8 * * FOO;8h",
+        "*/ 8 * * *;8h",
+        "0 8- * * *;8h",
+        "0 8 * * 1-5/;8h",
     ])
     def test_bad_schedule_is_a_usage_error(self, schedule):
         result = self._run("--dry-run", "--schedule", schedule)
