@@ -2,6 +2,8 @@ import re
 from collections import OrderedDict
 from typing import Any
 
+from converter.resources import LAST_APPLIED_ANNOTATION
+
 _API_VERSION = "fluxcd.controlplane.io/v1"
 _RSIP_KIND = "ResourceSetInputProvider"
 # An empty export renders nothing, and the ResourceSet then garbage-collects the source.
@@ -14,7 +16,8 @@ def _metadata(source_meta: dict, **annotations: str) -> OrderedDict:
     )
     if source_meta.get("labels"):
         meta["labels"] = OrderedDict(source_meta["labels"])
-    merged = OrderedDict(source_meta.get("annotations") or {}, **annotations)
+    copied = (source_meta.get("annotations") or {}).items()
+    merged = OrderedDict(((k, v) for k, v in copied if k != LAST_APPLIED_ANNOTATION), **annotations)
     if merged:
         meta["annotations"] = merged
     return meta

@@ -129,6 +129,9 @@ _SERVICE_ACCOUNT_EXCLUDED_NAMESPACES = {"giantswarm", "flux-giantswarm", "monito
 
 _DEPENDS_ON_ANNOTATION = "app-operator.giantswarm.io/depends-on"
 
+# kubectl's copy of the object it applied: the App CR's JSON on a Flux object.
+LAST_APPLIED_ANNOTATION = "kubectl.kubernetes.io/last-applied-configuration"
+
 _ANNOTATION_BLOCKLIST = {
     _DEPENDS_ON_ANNOTATION,
     "app-operator.giantswarm.io/cordon-reason",
@@ -139,6 +142,7 @@ _ANNOTATION_BLOCKLIST = {
     "app-operator.giantswarm.io/paused",
     "app-operator.giantswarm.io/trigger-reconciliation",
     "chart-operator.giantswarm.io/force-helm-upgrade",
+    LAST_APPLIED_ANNOTATION,
 }
 
 _LABEL_BLOCKLIST = {
