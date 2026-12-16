@@ -66,7 +66,7 @@ def _not_found():
 
 
 def _api(
-    oci=None, helm_releases=None, exported="1.2.3", rset_exists=True, kustomization=None
+    oci=None, helm_releases=None, exported="1.2.3", rset_exists=True, kustomization=None, adopted=False,
 ):
     api = MagicMock()
     oci = _OCI if oci is None else oci
@@ -95,14 +95,14 @@ def _api(
             raise _not_found()
         if objects[plural] is None:
             raise _not_found()
-        if plural == "ocirepositories" and api.create_namespaced_custom_object.called:
+        if plural == "ocirepositories" and (adopted or api.create_namespaced_custom_object.called):
             # After the wrap, flux-operator labels the OCIRepository it adopted.
-            adopted = copy.deepcopy(objects[plural])
-            adopted["metadata"].setdefault("labels", {}).update({
+            source = copy.deepcopy(objects[plural])
+            source["metadata"].setdefault("labels", {}).update({
                 "resourceset.fluxcd.controlplane.io/name": "my-app",
                 "resourceset.fluxcd.controlplane.io/namespace": "org-acme",
             })
-            return adopted
+            return source
         return objects[plural]
 
     api.get_namespaced_custom_object.side_effect = get
@@ -410,7 +410,7 @@ class TestWrapSourceLive:
 
 class TestWrapSourceCheck:
     def test_passes_when_git_no_longer_has_the_source(self):
-        result, create = _run(_api(), ["--check"])
+        result, create = _run(_api(adopted=True), ["--check"])
         assert result.exit_code == 0, result.output
         assert "Wrapped source verified" in result.output
         assert create.call_count == 0
@@ -428,7 +428,7 @@ class TestWrapSourceCheck:
                 }
             }
         }
-        result, _ = _run(_api(kustomization=inventory), ["--check"])
+        result, _ = _run(_api(kustomization=inventory, adopted=True), ["--check"])
         assert result.exit_code == 1
         assert (
             "still in the inventory of Kustomization flux-giantswarm/flux"
@@ -438,7 +438,7 @@ class TestWrapSourceCheck:
     def test_source_outside_gitops_skips_the_inventory(self):
         oci = _oci()
         oci["metadata"]["labels"] = {}
-        api = _api(oci)
+        api = _api(oci, adopted=True)
         result, _ = _run(api, ["--check"])
         assert result.exit_code == 0, result.output
         plurals = [
@@ -447,7 +447,7 @@ class TestWrapSourceCheck:
         assert "kustomizations" not in plurals
 
     def test_missing_kustomization_is_no_inventory(self):
-        api = _api()
+        api = _api(adopted=True)
         get = api.get_namespaced_custom_object.side_effect
 
         def no_kustomization(**kwargs):
@@ -460,7 +460,7 @@ class TestWrapSourceCheck:
         assert result.exit_code == 0, result.output
 
     def test_kustomization_read_error_fails(self):
-        api = _api()
+        api = _api(adopted=True)
         get = api.get_namespaced_custom_object.side_effect
 
         def broken_kustomization(**kwargs):
@@ -474,6 +474,27 @@ class TestWrapSourceCheck:
         assert "failed to fetch Kustomization flux-giantswarm/flux" in result.output
 
     def test_fails_without_the_resource_set(self):
-        result, _ = _run(_api(rset_exists=False), ["--check"])
+        result, _ = _run(_api(rset_exists=False, adopted=True), ["--check"])
         assert result.exit_code == 1
         assert "ResourceSet org-acme/my-app not found" in result.output
+
+    def test_fails_when_the_resource_set_did_not_adopt_the_source(self):
+        result, _ = _run(_api(), ["--check"])
+        assert result.exit_code == 1
+        assert "❌ OCIRepository org-acme/my-app is not adopted by ResourceSet org-acme/my-app" in result.output
+
+    def test_fails_when_the_resource_set_does_not_manage_the_source(self):
+        api = _api(adopted=True)
+        get = api.get_namespaced_custom_object.side_effect
+
+        def empty_inventory(**kwargs):
+            obj = get(**kwargs)
+            if kwargs["plural"] == "resourcesets":
+                obj = copy.deepcopy(obj)
+                obj["status"]["inventory"]["entries"] = []
+            return obj
+
+        api.get_namespaced_custom_object.side_effect = empty_inventory
+        result, _ = _run(api, ["--check"])
+        assert result.exit_code == 1
+        assert "❌ ResourceSet org-acme/my-app does not manage OCIRepository org-acme/my-app" in result.output

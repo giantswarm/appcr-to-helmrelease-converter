@@ -26,6 +26,7 @@ from . import (
     chart_cr_name,
     is_flux_managed,
 )
+from .wrapped_source import inventory_problem, owner_problem
 
 _FLUX_OPERATOR_GROUP = "fluxcd.controlplane.io"
 _APP_FINALIZER = "operatorkit.giantswarm.io/app-operator-app"
@@ -149,6 +150,18 @@ def verify_wrapped_source(api: client.CustomObjectsApi, oci_repository: dict) ->
     """After `wrap-source`: the wrapped source is ready and git no longer holds the OCIRepository (ADR 0040)."""
     failures = _wrapped_source_failures(api, oci_repository, "run wrap-source without --check first")
     meta = oci_repository["metadata"]
+    try:
+        rset = api.get_namespaced_custom_object(
+            group=_FLUX_OPERATOR_GROUP, version="v1", namespace=meta["namespace"], plural="resourcesets",
+            name=meta["name"],
+        )
+    except ApiException:
+        rset = None  # _wrapped_source_failures already reports it
+    if rset is not None:
+        # The ResourceSet is named like the OCIRepository (ADR 0040).
+        ref = {"metadata": {"name": meta["name"], "namespace": meta["namespace"]}}
+        failures += [p for p in (owner_problem(ref, oci_repository, oci_repository),
+                                 inventory_problem(ref, oci_repository, rset)) if p]
     labels = meta.get("labels") or {}
     if not is_flux_managed(oci_repository):
         return failures
