@@ -1759,7 +1759,7 @@ class TestLiveWrappedSource:
         return [c.kwargs["body"]["metadata"]["annotations"]
                 for c in api.patch_namespaced_custom_object.call_args_list
                 if c.kwargs["plural"] == "resourcesetinputproviders"
-                and "reconcile.fluxcd.io/forceAt" in c.kwargs["body"]["metadata"].get("annotations", {})]
+                and c.kwargs["body"]["metadata"].get("annotations", {}).get("reconcile.fluxcd.io/forceAt")]
 
     def test_forces_the_first_export_after_the_rsip_finalizer(self):
         api = self._api(_live_objects())
@@ -1769,6 +1769,31 @@ class TestLiveWrappedSource:
         # flux-operator forces a reconcile only when both carry the same new value.
         assert request["reconcile.fluxcd.io/requestedAt"] == request["reconcile.fluxcd.io/forceAt"]
         assert request["reconcile.fluxcd.io/forceAt"]
+
+    def test_removes_the_export_request_after_the_monitor(self):
+        api = self._api(_live_objects())
+        result, _ = self._run(api)
+        assert result.exit_code == 0, result.output
+        last = api.patch_namespaced_custom_object.call_args_list[-1].kwargs
+        assert last["plural"] == "resourcesetinputproviders"
+        # A merge patch removes a key whose value is null.
+        assert last["body"] == {"metadata": {"annotations": {
+            "reconcile.fluxcd.io/requestedAt": None, "reconcile.fluxcd.io/forceAt": None}}}
+
+    def test_failed_request_removal_only_warns(self):
+        api = self._api(_live_objects())
+        patch = api.patch_namespaced_custom_object.side_effect
+
+        def patch_(**kw):
+            if kw["body"]["metadata"].get("annotations", {}).get("reconcile.fluxcd.io/forceAt", "") is None:
+                raise ApiException(status=403, reason="Forbidden")
+            return patch(**kw) if patch else None
+        api.patch_namespaced_custom_object.side_effect = patch_
+        result, _ = self._run(api)
+        assert result.exit_code == 0, result.output
+        assert ("could not remove the export request annotations from "
+                "ResourceSetInputProvider giantswarm/my-app") in result.output
+        assert not api.delete_namespaced_custom_object.called
 
     def test_rsip_without_finalizer_times_out_and_reverts(self):
         objects = _live_objects()

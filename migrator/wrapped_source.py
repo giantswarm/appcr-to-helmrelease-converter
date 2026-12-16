@@ -1,6 +1,7 @@
 import time
 from datetime import datetime, timezone
 
+import click
 from kubernetes import client
 from kubernetes.client.exceptions import ApiException
 
@@ -236,6 +237,7 @@ class MonitorWrappedSource(MigrationStep):
         self._tag = tag
         self._console = console
         rsip, rset = wrapped
+        self._rsip = rsip
         self._chain = [
             (rsip, lambda obj: _exports_tag(tag, obj)),
             (rset, lambda obj: inventory_problem(rset, oci_repository, obj)),
@@ -272,6 +274,25 @@ class MonitorWrappedSource(MigrationStep):
     def apply(self) -> None:
         for doc, check in self._chain:
             _wait_for(self._api, doc, check)
+        self._remove_export_request()
+
+    def _remove_export_request(self) -> None:
+        """flux-operator handled the one-time request; the annotations only stay as noise."""
+        kind, group, version, plural, ns, name = _ref(self._rsip)
+        try:
+            self._api.patch_namespaced_custom_object(
+                group=group, version=version, namespace=ns, plural=plural, name=name,
+                body={"metadata": {"annotations": {
+                    "reconcile.fluxcd.io/requestedAt": None, "reconcile.fluxcd.io/forceAt": None,
+                }}},
+            )
+        except ApiException as e:
+            # The source works with them: do not revert a good migration for this.
+            click.echo(
+                f"⚠️  could not remove the export request annotations from {kind} {ns}/{name}: "
+                f"{_api_message(e)}",
+                err=True,
+            )
 
     def revert(self) -> None:
         pass
