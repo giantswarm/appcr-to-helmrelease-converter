@@ -1,3 +1,5 @@
+import pytest
+
 from converter.wrapped_source import wrap_source
 
 
@@ -62,6 +64,17 @@ class TestInputProvider:
             "includeTag": "^1\\.2\\.3-rc\\.1\\+build$",
             "limit": 1,
         }
+
+    @pytest.mark.parametrize("tag", ["latest", "1.2", "main-0a1b2c3", "1.02.3"])
+    def test_pins_a_tag_that_is_not_semver_without_a_range(self, tag):
+        # flux-operator drops a tag it cannot parse as a version when a range is set.
+        rsip = _rsip(wrap_source(_oci_repo(ref={"tag": tag})))
+        assert "semver" not in rsip["spec"]["filter"]
+        assert rsip["spec"]["filter"]["limit"] == 1
+
+    def test_pins_a_v_prefixed_tag_with_a_range(self):
+        rsip = _rsip(wrap_source(_oci_repo(ref={"tag": "v1.2.3"})))
+        assert rsip["spec"]["filter"] == {"semver": ">=0.0.0", "includeTag": "^v1\\.2\\.3$", "limit": 1}
 
     def test_keeps_the_semver_range_of_the_source(self):
         rsip = _rsip(

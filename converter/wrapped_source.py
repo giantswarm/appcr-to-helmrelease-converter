@@ -20,19 +20,28 @@ def _metadata(source_meta: dict, **annotations: str) -> OrderedDict:
     return meta
 
 
+# The version parser of flux-operator: 3 dot-separated parts and the semver regex of
+# Masterminds/semver v3 (fluxcd/pkg/version.ParseVersion).
+_NUM = r"(?:0|[1-9]\d*)"
+_PRE = r"(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)"
+_SEMVER = re.compile(
+    rf"v?{_NUM}\.{_NUM}\.{_NUM}(?:-{_PRE}(?:\.{_PRE})*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?"
+)
+
+
 def _pinned_tag_filter(tag: str) -> OrderedDict:
     """includeTag locks the tag; a wider regex in git later allows upgrades.
 
     semver selects nothing here: it makes flux-operator sort by version, not
     alphabetically, so a wider includeTag exports the highest version.
     A range without a pre-release part never matches a pre-release tag.
+    flux-operator drops a tag that is not a version when a range is set: such a tag gets no range.
     """
-    return OrderedDict(
-        [
-            ("semver", ">=0.0.0-0" if "-" in tag.split("+", 1)[0] else ">=0.0.0"),
-            ("includeTag", "^" + re.sub(r"[^0-9A-Za-z_-]", lambda m: "\\" + m.group(), tag) + "$"),
-        ]
-    )
+    version_filter = OrderedDict()
+    if _SEMVER.fullmatch(tag):
+        version_filter["semver"] = ">=0.0.0-0" if "-" in tag.split("+", 1)[0] else ">=0.0.0"
+    version_filter["includeTag"] = "^" + re.sub(r"[^0-9A-Za-z_-]", lambda m: "\\" + m.group(), tag) + "$"
+    return version_filter
 
 
 def wrap_source(

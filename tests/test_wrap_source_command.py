@@ -82,7 +82,10 @@ def _api(
         },
         "resourcesets": {
             "metadata": {"labels": _FLUX_LABELS},
-            "status": {"conditions": _READY},
+            "status": {
+                "conditions": _READY,
+                "inventory": {"entries": [{"id": "org-acme_my-app_source.toolkit.fluxcd.io_OCIRepository"}]},
+            },
         },
         "kustomizations": kustomization or {"status": {"inventory": {"entries": []}}},
     }
@@ -92,6 +95,14 @@ def _api(
             raise _not_found()
         if objects[plural] is None:
             raise _not_found()
+        if plural == "ocirepositories" and api.create_namespaced_custom_object.called:
+            # After the wrap, flux-operator labels the OCIRepository it adopted.
+            adopted = copy.deepcopy(objects[plural])
+            adopted["metadata"].setdefault("labels", {}).update({
+                "resourceset.fluxcd.controlplane.io/name": "my-app",
+                "resourceset.fluxcd.controlplane.io/namespace": "org-acme",
+            })
+            return adopted
         return objects[plural]
 
     api.get_namespaced_custom_object.side_effect = get
