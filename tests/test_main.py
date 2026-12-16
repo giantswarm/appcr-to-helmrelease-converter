@@ -1219,6 +1219,13 @@ _WRAPPED_CLUSTER_STATUS = {
     "exportedInputs": [{"id": "1", "tag": "34.0.0"}],
     "artifact": {"revision": "34.0.0@sha256:abc"},
     "lastAttemptedRevision": "34.0.0",
+    "inventory": {"entries": [{"id": "org-acme_mycluster_source.toolkit.fluxcd.io_OCIRepository", "v": "v1"}]},
+}
+# flux-operator labels the OCIRepository it adopted with its ResourceSet.
+_WRAPPED_CLUSTER_META = {
+    "annotations": {}, "finalizers": [_RSIP_FINALIZER],
+    "labels": {"resourceset.fluxcd.controlplane.io/name": "mycluster",
+               "resourceset.fluxcd.controlplane.io/namespace": "org-acme"},
 }
 
 
@@ -1302,7 +1309,7 @@ class TestReleaseChartSubstitution:
     def test_flux_managed_cleanup_message_mentions_release_version(self):
         mock_api = MagicMock()
         mock_api.get_namespaced_custom_object.return_value = {
-            "metadata": {"annotations": {}, "finalizers": [_RSIP_FINALIZER]},
+            "metadata": _WRAPPED_CLUSTER_META,
             "status": _WRAPPED_CLUSTER_STATUS,
         }
         with patch("fetcher.fetch", return_value=_cluster_fetch_result(app=_CLUSTER_APP_FLUX)), \
@@ -1317,7 +1324,7 @@ class TestReleaseChartSubstitution:
     def _non_flux_run(self, input_text, leftovers=None, find_error=None, remove_error=None):
         mock_api = MagicMock()
         mock_api.get_namespaced_custom_object.return_value = {
-            "metadata": {"annotations": {}, "finalizers": [_RSIP_FINALIZER]},
+            "metadata": _WRAPPED_CLUSTER_META,
             "status": _WRAPPED_CLUSTER_STATUS,
         }
         find = MagicMock(side_effect=find_error, return_value=[_leftover()] if leftovers is None else leftovers)
