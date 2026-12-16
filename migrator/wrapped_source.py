@@ -28,6 +28,11 @@ _DISABLE_AND_UNPROTECT = {"metadata": {
 }}
 
 
+_NO_EXPORT_REQUEST = {"metadata": {"annotations": {
+    "reconcile.fluxcd.io/requestedAt": None, "reconcile.fluxcd.io/forceAt": None,
+}}}
+
+
 def _ref(doc: dict) -> tuple[str, str, str, str, str, str]:
     meta = doc.get("metadata", {})
     kind = doc.get("kind", "")
@@ -238,6 +243,7 @@ class MonitorWrappedSource(MigrationStep):
         self._console = console
         rsip, rset = wrapped
         self._rsip = rsip
+        self._oci_repository = oci_repository
         self._chain = [
             (rsip, lambda obj: _exports_tag(tag, obj)),
             (rset, lambda obj: inventory_problem(rset, oci_repository, obj)),
@@ -274,25 +280,20 @@ class MonitorWrappedSource(MigrationStep):
     def apply(self) -> None:
         for doc, check in self._chain:
             _wait_for(self._api, doc, check)
-        self._remove_export_request()
+        # The source is only an output now: the ResourceSet must be able to delete it.
+        self._tidy(self._oci_repository, _UNPROTECT, f"the {PREVENT_DELETION_LABEL} label")
+        # flux-operator handled the one-time request; the annotations only stay as noise.
+        self._tidy(self._rsip, _NO_EXPORT_REQUEST, "the export request annotations")
 
-    def _remove_export_request(self) -> None:
-        """flux-operator handled the one-time request; the annotations only stay as noise."""
-        kind, group, version, plural, ns, name = _ref(self._rsip)
+    def _tidy(self, doc: dict, body: dict, what: str) -> None:
+        kind, group, version, plural, ns, name = _ref(doc)
         try:
             self._api.patch_namespaced_custom_object(
-                group=group, version=version, namespace=ns, plural=plural, name=name,
-                body={"metadata": {"annotations": {
-                    "reconcile.fluxcd.io/requestedAt": None, "reconcile.fluxcd.io/forceAt": None,
-                }}},
+                group=group, version=version, namespace=ns, plural=plural, name=name, body=body,
             )
         except ApiException as e:
-            # The source works with them: do not revert a good migration for this.
-            click.echo(
-                f"⚠️  could not remove the export request annotations from {kind} {ns}/{name}: "
-                f"{_api_message(e)}",
-                err=True,
-            )
+            # The migration works without it: do not revert it for this.
+            click.echo(f"⚠️  could not remove {what} from {kind} {ns}/{name}: {_api_message(e)}", err=True)
 
     def revert(self) -> None:
         pass
