@@ -1267,8 +1267,10 @@ class TestReleaseChartSubstitution:
         assert result.exit_code == 0, result.output
         rsip, rset, hr = yaml.safe_load_all(out.read_text())
         rendered = rset["spec"]["resources"][0]
-        for obj in (rsip, rset, rendered, hr):
+        for obj in (rsip, rset, hr):
             assert obj["metadata"]["labels"]["giantswarm.io/prevent-deletion"] == "true"
+        # The rendered source is an output: deleting the RSIP and ResourceSet deletes it.
+        assert "giantswarm.io/prevent-deletion" not in rendered["metadata"].get("labels", {})
 
     def test_cluster_chart_always_gets_a_wrapped_source(self, tmp_path):
         out = tmp_path / "out.yaml"
