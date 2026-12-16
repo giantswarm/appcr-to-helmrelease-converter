@@ -1728,6 +1728,35 @@ class TestLiveWrappedSource:
         assert last["body"] == {"metadata": {"annotations": {
             "reconcile.fluxcd.io/requestedAt": None, "reconcile.fluxcd.io/forceAt": None}}}
 
+    def test_unprotects_the_adopted_source_after_the_monitor(self):
+        api = self._api(_live_objects())
+        result, _ = self._run(api)
+        assert result.exit_code == 0, result.output
+        # The converter's own field manager set the label; the ResourceSet's apply keeps it.
+        [unprotect] = [
+            c.kwargs for c in api.patch_namespaced_custom_object.call_args_list
+            if c.kwargs["plural"] == "ocirepositories"
+            and c.kwargs["body"] == {"metadata": {"labels": {"giantswarm.io/prevent-deletion": None}}}
+        ]
+        assert unprotect["name"] == "my-app"
+        assert not api.delete_namespaced_custom_object.called
+
+    def test_failed_unprotect_only_warns(self):
+        api = self._api(_live_objects())
+        patch = api.patch_namespaced_custom_object.side_effect
+
+        def patch_(**kw):
+            if kw["plural"] == "ocirepositories" and kw["body"] == {
+                    "metadata": {"labels": {"giantswarm.io/prevent-deletion": None}}}:
+                raise ApiException(status=403, reason="Forbidden")
+            return patch(**kw) if patch else None
+        api.patch_namespaced_custom_object.side_effect = patch_
+        result, _ = self._run(api)
+        assert result.exit_code == 0, result.output
+        assert ("could not remove the giantswarm.io/prevent-deletion label from "
+                "OCIRepository giantswarm/my-app") in result.output
+        assert not api.delete_namespaced_custom_object.called
+
     def test_failed_request_removal_only_warns(self):
         api = self._api(_live_objects())
         patch = api.patch_namespaced_custom_object.side_effect

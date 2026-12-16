@@ -25,7 +25,14 @@ same `MigrationRunner` stack:
    OCIRepository to be Ready and to serve that version; the HelmRelease to be
    Ready with `status.lastAttemptedRevision` still at that chart version. A
    `Stalled=True` condition, another attempted chart version or an API error
-   fails at once.
+   fails at once. Then it removes `giantswarm.io/prevent-deletion` from the
+   adopted OCIRepository and the first export request from the RSIP. A
+   failure there only prints a warning.
+
+The rendered OCIRepository is only an output of the ResourceSet: the
+deletion protection stays on the RSIP and the ResourceSet. Thus deleting
+them also deletes the OCIRepository. With the label, Kyverno refuses that
+delete, and the OCIRepository stays as an orphan.
 
 The revert of `ApplyWrappedSource` sets `fluxcd.controlplane.io/reconcile:
 disabled` on the ResourceSet, removes its prevent-deletion label, deletes it
