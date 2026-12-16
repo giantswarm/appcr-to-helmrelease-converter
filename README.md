@@ -223,7 +223,7 @@ Preflight resolves the Release chart and stops with an error when any step fails
 
 A Cluster chart app always gets a wrapped source, with or without `--schedule`: an RSIP and a ResourceSet render its OCIRepository, pinned to the release version. Preflight therefore needs the Flux Operator CRDs (ADR 0039).
 
-The generated HelmRelease, OCIRepository, RSIP and ResourceSet carry `giantswarm.io/prevent-deletion: "true"`, so the platform refuses to delete them — a reverted gitops PR or a stray `kubectl delete` cannot uninstall the cluster. To delete one on purpose, suspend the HelmRelease and remove the label first (`kubectl label <kind> <name> giantswarm.io/prevent-deletion-`); `migrate`'s own revert does this for you (ADR 0034). The HelmRelease also has no install retries: a retried install uninstalls the release first, which would delete the cluster (ADR 0035).
+The generated HelmRelease, RSIP and ResourceSet carry `giantswarm.io/prevent-deletion: "true"`, so the platform refuses to delete them — a reverted gitops PR or a stray `kubectl delete` cannot uninstall the cluster. To delete one on purpose, suspend the HelmRelease and remove the label first (`kubectl label <kind> <name> giantswarm.io/prevent-deletion-`); `migrate`'s own revert does this for you (ADR 0034). The OCIRepository does not carry the label: it is only an output of the ResourceSet, which deletes it together with the RSIP and the ResourceSet (ADR 0038). The HelmRelease also has no install retries: a retried install uninstalls the release first, which would delete the cluster (ADR 0035).
 
 `cleanup` removes the label from the App CR before deleting it, as the platform would otherwise refuse the delete. The HelmRelease, the OCIRepository, the RSIP and the ResourceSet keep theirs.
 

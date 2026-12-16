@@ -23,8 +23,10 @@ For a Cluster chart app, the fetcher reads the RSIP and ResourceSet CRDs, and
 preflight runs the same CRD checks as for `--schedule`.
 
 The `giantswarm.io/prevent-deletion` label of ADR 0034 goes on the source app
-before the conversion. Thus the RSIP, the ResourceSet, the rendered
-OCIRepository and the HelmRelease all carry it.
+before the conversion. Thus the RSIP, the ResourceSet and the HelmRelease
+carry it. The rendered OCIRepository does not: it is only an output of the
+ResourceSet, which deletes it when the RSIP and the ResourceSet are deleted
+(ADR 0038).
 
 `cleanup` also reads the RSIP and the ResourceSet named like the app:
 

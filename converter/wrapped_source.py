@@ -2,6 +2,7 @@ import re
 from collections import OrderedDict
 from typing import Any
 
+from converter.release_chart import PREVENT_DELETION_LABEL
 from converter.resources import LAST_APPLIED_ANNOTATION
 
 _API_VERSION = "fluxcd.controlplane.io/v1"
@@ -20,6 +21,17 @@ def _metadata(source_meta: dict, **annotations: str) -> OrderedDict:
     merged = OrderedDict(((k, v) for k, v in copied if k != LAST_APPLIED_ANNOTATION), **annotations)
     if merged:
         meta["annotations"] = merged
+    return meta
+
+
+def _output_metadata(source_meta: dict) -> OrderedDict:
+    """The rendered source is only an output: deletion protection stays on the RSIP and
+    ResourceSet, so deleting them garbage-collects the source."""
+    meta = _metadata(source_meta)
+    labels = meta.get("labels", {})
+    labels.pop(PREVENT_DELETION_LABEL, None)
+    if not labels:
+        meta.pop("labels", None)
     return meta
 
 
@@ -93,7 +105,7 @@ def wrap_source(
         [
             ("apiVersion", oci_repository["apiVersion"]),
             ("kind", "OCIRepository"),
-            ("metadata", _metadata(meta)),
+            ("metadata", _output_metadata(meta)),
             (
                 "spec",
                 OrderedDict(spec, ref=OrderedDict(tag="<< inputs.tag | quote >>")),

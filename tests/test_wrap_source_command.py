@@ -159,11 +159,8 @@ class TestWrapSourceOutput:
         assert rset["spec"]["serviceAccountName"] == "automation"
         rendered = rset["spec"]["resources"][0]
         assert rendered["spec"]["ref"] == {"tag": "<< inputs.tag | quote >>"}
-        assert rendered["metadata"] == {
-            "name": "my-app",
-            "namespace": "org-acme",
-            "labels": {"giantswarm.io/prevent-deletion": "true"},
-        }
+        # The rendered source is an output: the protection stays on the RSIP and ResourceSet.
+        assert rendered["metadata"] == {"name": "my-app", "namespace": "org-acme"}
         assert "status" not in rendered
         for obj in (rsip, rset):
             assert obj["metadata"]["labels"] == {
@@ -279,7 +276,9 @@ class TestWrapSourceLive:
         assert result.exit_code == 0, result.output
         [export] = [c for c in api.patch_namespaced_custom_object.call_args_list if _is_export_request(c)]
         assert export.kwargs["plural"] == "resourcesetinputproviders"
-        [patch_] = _state_patches(api)
+        patch_, unprotect = _state_patches(api)
+        assert unprotect.kwargs["plural"] == "ocirepositories"
+        assert unprotect.kwargs["body"] == {"metadata": {"labels": {"giantswarm.io/prevent-deletion": None}}}
         assert patch_ == call(
             group="source.toolkit.fluxcd.io",
             version="v1",
@@ -406,7 +405,9 @@ class TestWrapSourceLive:
         api = _api(oci)
         result, create = _run(api, ["-y"])
         assert result.exit_code == 0, result.output
-        assert not _state_patches(api)
+        # Only the label removal after the monitor: no reconcile label.
+        [unprotect] = _state_patches(api)
+        assert unprotect.kwargs["body"] == {"metadata": {"labels": {"giantswarm.io/prevent-deletion": None}}}
         assert _applied_kinds(create) == ["ResourceSetInputProvider", "ResourceSet"]
         assert "--check" not in result.output
 
