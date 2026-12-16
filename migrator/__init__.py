@@ -31,6 +31,10 @@ class MigratorError(Exception):
     pass
 
 
+class RevertBlocked(MigratorError):
+    """A failed revert that makes the revert of the earlier steps unsafe."""
+
+
 class MigrationStep(ABC):
     @property
     @abstractmethod
@@ -68,6 +72,10 @@ class MigrationRunner:
             step = self._stack.pop()
             try:
                 step.revert()
+            except RevertBlocked as e:
+                left = ", ".join(s.description for s in reversed(self._stack))
+                self._stack.clear()
+                errors.append(MigratorError(f"{e}; the revert stopped; not reverted: {left}"))
             except MigratorError as e:
                 errors.append(e)
         if errors:
