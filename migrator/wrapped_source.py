@@ -134,6 +134,30 @@ class ApplyWrappedSource(ApplyFluxResources):
             raise MigratorError("; ".join(errors))
 
 
+_RSET_OWNER = "resourceset.fluxcd.controlplane.io"
+
+
+def _refs(rset: dict, oci_repository: dict) -> tuple:
+    r, o = rset["metadata"], oci_repository["metadata"]
+    return r, o, f"ResourceSet {r['namespace']}/{r['name']}", f"OCIRepository {o['namespace']}/{o['name']}"
+
+
+def inventory_problem(rset: dict, oci_repository: dict, live_rset: dict) -> str | None:
+    """The live ResourceSet must list the OCIRepository in its inventory."""
+    _, o, rset_ref, src_ref = _refs(rset, oci_repository)
+    entry = f"{o['namespace']}_{o['name']}_source.toolkit.fluxcd.io_OCIRepository"
+    entries = ((live_rset.get("status") or {}).get("inventory") or {}).get("entries") or []
+    return None if any(e.get("id") == entry for e in entries) else f"{rset_ref} does not manage {src_ref}"
+
+
+def owner_problem(rset: dict, oci_repository: dict, live_source: dict) -> str | None:
+    """flux-operator labels every object it applies with the ResourceSet that owns it."""
+    r, _, rset_ref, src_ref = _refs(rset, oci_repository)
+    labels = (live_source.get("metadata") or {}).get("labels") or {}
+    owner = (labels.get(f"{_RSET_OWNER}/name"), labels.get(f"{_RSET_OWNER}/namespace"))
+    return None if owner == (r["name"], r["namespace"]) else f"{src_ref} is not adopted by {rset_ref}"
+
+
 class MonitorWrappedSource(MigrationStep):
     """Waits for RSIP -> ResourceSet -> OCIRepository -> HelmReleases, all at the served tag."""
 
@@ -145,8 +169,8 @@ class MonitorWrappedSource(MigrationStep):
         rsip, rset = wrapped
         self._chain = [
             (rsip, self._exports_tag),
-            (rset, lambda obj: None),
-            (oci_repository, self._serves_tag),
+            (rset, lambda obj: inventory_problem(rset, oci_repository, obj)),
+            (oci_repository, lambda obj: owner_problem(rset, oci_repository, obj) or self._serves_tag(obj)),
             *[(hr, self._not_upgraded(hr)) for hr in helm_releases],
         ]
 

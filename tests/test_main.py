@@ -1602,8 +1602,12 @@ def _live_objects(exported_tag="1.2.3", rset_ready=True):
             "status": {"conditions": _READY, "exportedInputs": [
                 {"id": "48955639", "tag": exported_tag, "digest": "sha256:abc"}]}},
         "resourcesets": {"status": {"conditions": _READY if rset_ready else [
-            {"type": "Ready", "status": "False", "reason": "Progressing"}]}},
-        "ocirepositories": {"status": {"conditions": _READY, "artifact": {"revision": "1.2.3@sha256:abc"}}},
+            {"type": "Ready", "status": "False", "reason": "Progressing"}], "inventory": {"entries": [
+                {"id": "giantswarm_my-app_source.toolkit.fluxcd.io_OCIRepository", "v": "v1"}]}}},
+        "ocirepositories": {
+            "metadata": {"labels": {"resourceset.fluxcd.controlplane.io/name": "my-app",
+                                    "resourceset.fluxcd.controlplane.io/namespace": "giantswarm"}},
+            "status": {"conditions": _READY, "artifact": {"revision": "1.2.3@sha256:abc"}}},
         # helm-controller sets the OCI digest as build metadata of the chart version.
         "helmreleases": {"status": {"conditions": _READY, "lastAttemptedRevision": "1.2.3+0ffc5f492198"}},
     }
@@ -1668,6 +1672,20 @@ class TestLiveWrappedSource:
         result, _ = self._run(self._api(objects))
         assert result.exit_code == 1
         assert "serves revision 1.2.4@sha256:def, expected 1.2.3" in result.output
+
+    def test_resourceset_without_the_ocirepository_in_its_inventory_fails(self):
+        objects = _live_objects()
+        objects["resourcesets"]["status"]["inventory"]["entries"] = []
+        result, _ = self._run(self._api(objects))
+        assert result.exit_code == 1
+        assert "does not manage OCIRepository giantswarm/my-app" in result.output
+
+    def test_ocirepository_without_the_resourceset_labels_fails(self):
+        objects = _live_objects()
+        del objects["ocirepositories"]["metadata"]
+        result, _ = self._run(self._api(objects))
+        assert result.exit_code == 1
+        assert "is not adopted by ResourceSet giantswarm/my-app" in result.output
 
     def test_upgraded_helm_release_fails(self):
         objects = _live_objects()
