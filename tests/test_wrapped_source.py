@@ -189,8 +189,11 @@ class TestMetadata:
         annotations = {"giantswarm.io/docs": "https://docs.giantswarm.io"}
         rsip, rset = wrap_source(_oci_repo(labels=labels, annotations=annotations))
         [rendered] = rset["spec"]["resources"]
-        for obj in (rsip, rset, rendered):
+        for obj in (rsip, rset):
             assert obj["metadata"]["labels"] == labels
+        # The rendered source is an output: the ResourceSet must be able to delete it.
+        assert rendered["metadata"]["labels"] == {"giantswarm.io/cluster": "acme01"}
+        for obj in (rsip, rset, rendered):
             assert (
                 obj["metadata"]["annotations"]["giantswarm.io/docs"]
                 == "https://docs.giantswarm.io"
@@ -240,9 +243,8 @@ class TestWrapsConvertOutput:
         assert rsip["spec"]["secretRef"] == {"name": "gsoci-pull"}
         assert rset["spec"]["serviceAccountName"] == "automation"
         [rendered] = rset["spec"]["resources"]
-        assert (
-            rendered["metadata"]["labels"]["giantswarm.io/prevent-deletion"] == "true"
-        )
+        assert rset["metadata"]["labels"]["giantswarm.io/prevent-deletion"] == "true"
+        assert "giantswarm.io/prevent-deletion" not in rendered["metadata"].get("labels", {})
         assert {k: v for k, v in rendered["spec"].items() if k != "ref"} == {
             k: v for k, v in source["spec"].items() if k != "ref"
         }
@@ -259,3 +261,10 @@ def test_kubectl_last_applied_configuration_is_not_copied():
     )
     assert "last-applied-configuration" not in str(docs)
     assert all(d["metadata"]["annotations"].get("custom.io/key") == "value" for d in docs)
+
+
+def test_rendered_source_without_other_labels_has_no_labels():
+    rsip, rset = wrap_source(_oci_repo(labels={"giantswarm.io/prevent-deletion": "true"}))
+    [rendered] = rset["spec"]["resources"]
+    assert "labels" not in rendered["metadata"]
+    assert rsip["metadata"]["labels"] == {"giantswarm.io/prevent-deletion": "true"}
