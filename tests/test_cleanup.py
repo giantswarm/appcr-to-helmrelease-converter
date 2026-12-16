@@ -503,19 +503,53 @@ class TestVerifyMigration:
         api.get_namespaced_custom_object.side_effect = _only(_hr())
         assert verify_migration(api, _APP_NON_FLUX) == []
 
-    def test_reads_the_helm_release_and_the_wrapped_source(self):
+    def _plain_api(self, source_labels, flux_operator_error=None):
+        """A plain app whose HelmRelease uses an OCIRepository; the Flux Operator APIs may be forbidden."""
+        hr = _hr()
+        hr["spec"]["chartRef"] = {"kind": "OCIRepository", "name": "my-app"}
+        source = {"metadata": {"name": "my-app", "namespace": "giantswarm", "labels": source_labels}}
+
+        def get(**kw):
+            if kw["plural"] == "helmreleases":
+                return hr
+            if kw["plural"] == "ocirepositories":
+                return source
+            raise flux_operator_error or ApiException(status=404)
         api = MagicMock()
-        api.get_namespaced_custom_object.side_effect = _only(_hr())
-        verify_migration(api, _APP_NON_FLUX)
+        api.get_namespaced_custom_object.side_effect = get
+        return api
+
+    def test_plain_app_does_not_read_the_flux_operator_apis(self):
+        api = self._plain_api({}, ApiException(status=403, reason="Forbidden"))
+        assert verify_migration(api, _APP_NON_FLUX) == []
         calls = [c.kwargs for c in api.get_namespaced_custom_object.call_args_list]
-        assert [c["plural"] for c in calls] == ["helmreleases", "resourcesetinputproviders", "resourcesets"]
+        assert [c["plural"] for c in calls] == ["helmreleases", "ocirepositories"]
         assert {(c["namespace"], c["name"]) for c in calls} == {("giantswarm", "my-app")}
 
-    def test_wrapped_source_read_error_fails(self):
-        api = MagicMock()
-        api.get_namespaced_custom_object.side_effect = [_hr(), ApiException(status=403, reason="Forbidden"), _hr()]
-        result = verify_migration(api, _APP_NON_FLUX)
-        assert result == ["failed to fetch ResourceSetInputProvider giantswarm/my-app: Forbidden"]
+    def test_wrapped_plain_app_checks_the_wrapped_source(self):
+        api = self._plain_api({"resourceset.fluxcd.controlplane.io/name": "my-app"},
+                              ApiException(status=403, reason="Forbidden"))
+        assert verify_migration(api, _APP_NON_FLUX) == [
+            "failed to fetch ResourceSetInputProvider giantswarm/my-app: Forbidden",
+            "failed to fetch ResourceSet giantswarm/my-app: Forbidden",
+        ]
+
+    def test_source_read_error_fails(self):
+        api = self._plain_api({})
+        get = api.get_namespaced_custom_object.side_effect
+
+        def get_(**kw):
+            if kw["plural"] == "ocirepositories":
+                raise ApiException(status=500, reason="boom")
+            return get(**kw)
+        api.get_namespaced_custom_object.side_effect = get_
+        assert verify_migration(api, _APP_NON_FLUX) == ["failed to fetch OCIRepository giantswarm/my-app: boom"]
+
+    def test_missing_source_is_not_a_wrap(self):
+        api = self._plain_api({})
+        api.get_namespaced_custom_object.side_effect = _only(api.get_namespaced_custom_object.side_effect(
+            plural="helmreleases"))
+        assert verify_migration(api, _APP_NON_FLUX) == []
 
     def test_helm_release_not_found(self):
         api = MagicMock()

@@ -76,8 +76,31 @@ def verify_migration(api: client.CustomObjectsApi, app: dict) -> list[str]:
                 f"Flux will re-apply the App CR after deletion"
             )
 
-    failures += _wrapped_source_failures(api, app)
+    if cluster_chart_provider(app):
+        failures += _wrapped_source_failures(api, app, "a cluster chart app needs a wrapped source")
+    elif _has_resourceset_owner(api, hr, namespace, failures):
+        failures += _wrapped_source_failures(api, app, "a ResourceSet owns the OCIRepository of the HelmRelease")
     return failures
+
+
+def _has_resourceset_owner(api: client.CustomObjectsApi, hr: dict, hr_namespace: str, failures: list[str]) -> bool:
+    """A plain app has a wrapped source only when a ResourceSet owns its OCIRepository.
+
+    The Flux Operator APIs are not read for the other apps: the user may have no access to them.
+    """
+    ref = (hr.get("spec") or {}).get("chartRef") or {}
+    if ref.get("kind") != "OCIRepository":
+        return False
+    namespace, name = ref.get("namespace") or hr_namespace, ref["name"]
+    try:
+        source = api.get_namespaced_custom_object(
+            group="source.toolkit.fluxcd.io", version="v1", namespace=namespace, plural="ocirepositories", name=name,
+        )
+    except ApiException as e:
+        if e.status != 404:
+            failures.append(f"failed to fetch OCIRepository {namespace}/{name}: {_api_message(e)}")
+        return False
+    return "resourceset.fluxcd.controlplane.io/name" in ((source.get("metadata") or {}).get("labels") or {})
 
 
 def _ready_failures(kind: str, namespace: str, name: str, obj: dict) -> list[str]:
@@ -92,11 +115,10 @@ def _ready_failures(kind: str, namespace: str, name: str, obj: dict) -> list[str
     return []
 
 
-def _wrapped_source_failures(api: client.CustomObjectsApi, app: dict) -> list[str]:
-    """The RSIP and ResourceSet named like the app: required for a cluster chart app (ADR 0039)."""
+def _wrapped_source_failures(api: client.CustomObjectsApi, app: dict, required: str) -> list[str]:
+    """The RSIP and ResourceSet named like the app; `required` says why they must exist (ADR 0039)."""
     meta = app.get("metadata", {})
     name, namespace = meta.get("name", ""), meta.get("namespace", "")
-    required = cluster_chart_provider(app) is not None
     failures = []
     rsip = None
     for kind, plural in (("ResourceSetInputProvider", "resourcesetinputproviders"), ("ResourceSet", "resourcesets")):
@@ -107,8 +129,8 @@ def _wrapped_source_failures(api: client.CustomObjectsApi, app: dict) -> list[st
         except ApiException as e:
             if e.status != 404:
                 failures.append(f"failed to fetch {kind} {namespace}/{name}: {_api_message(e)}")
-            elif required:
-                failures.append(f"{kind} {namespace}/{name} not found — a cluster chart app needs a wrapped source")
+            else:
+                failures.append(f"{kind} {namespace}/{name} not found — {required}")
             continue
         if plural == "resourcesetinputproviders":
             rsip = obj

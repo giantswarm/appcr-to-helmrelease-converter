@@ -1955,6 +1955,8 @@ class TestCleanupWrappedSource:
 
     def test_ordinary_app_with_a_wrapped_source_checks_it(self):
         objects = self._objects(_APP_DICT)
+        objects["helmreleases"]["spec"]["chartRef"] = {"kind": "OCIRepository", "name": "my-app"}
+        objects["ocirepositories"]["metadata"] = {"labels": {"resourceset.fluxcd.controlplane.io/name": "my-app"}}
         objects["resourcesetinputproviders"]["status"]["conditions"] = []
         result = self._run(_APP_DICT, objects)
         assert result.exit_code == 1
