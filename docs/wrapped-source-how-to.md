@@ -9,6 +9,8 @@ running tag before the ResourceSet takes over (ADRs 0037–0040).
   running version with `spec.filter.includeTag`, for example `^1\.2\.3$`.
   `spec.filter.semver: ">=0.0.0"` selects nothing: it only makes the RSIP sort
   tags by version, not alphabetically. A pre-release tag gets `">=0.0.0-0"`.
+  A tag that is not a semantic version, for example `latest`, gets no
+  `semver`: a range would drop it.
 - `wrap-source` preserves an existing `ref.semver` range and its tag filter.
   With `1.x` and no schedule, the source continues to follow new matching
   releases. To pin it, set `spec.filter.includeTag` on the RSIP in your GitOps
@@ -19,6 +21,11 @@ running tag before the ResourceSet takes over (ADRs 0037–0040).
 The RSIP exports the highest version that matches both `spec.filter.includeTag`
 (an RE2 regex) and `spec.filter.semver` (a Masterminds range).
 `spec.filter.limit` stays `1`: the ResourceSet renders one tag.
+
+For a migrated cluster chart, run `cleanup` first, and check that the user
+ConfigMap no longer sets `global.release.version`. While that value is there,
+the HelmRelease upgrades to the new chart, but the Cluster keeps the old release
+version.
 
 1. Find the RSIP of the app in your gitops repository.
 2. Change `spec.filter.includeTag`. Examples:
