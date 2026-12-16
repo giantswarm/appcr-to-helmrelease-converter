@@ -14,6 +14,7 @@ from . import (
     _POLL_TIMEOUT_S,
     MigrationStep,
     MigratorError,
+    RevertBlocked,
     _api_message,
 )
 from .apply_flux_resources import _SOURCE_META, _UNPROTECT, ApplyFluxResources
@@ -116,19 +117,45 @@ class ApplyWrappedSource(ApplyFluxResources):
             gone = e.status == 404
             if not gone:
                 errors.append(f"failed to disable and delete {kind} {ns}/{name}: {_api_message(e)}")
-        if gone:
-            kind, group, version, plural, ns, name = _ref(self._rsip)
-            try:
-                self._api.patch_namespaced_custom_object(
-                    group=group, version=version, namespace=ns, plural=plural, name=name, body=_UNPROTECT,
-                )
-                self._api.delete_namespaced_custom_object(
-                    group=group, version=version, namespace=ns, plural=plural, name=name,
-                )
-            except ApiException as e:
-                errors.append(f"failed to delete {kind} {ns}/{name}: {_api_message(e)}")
+        if not gone:
+            # The ResourceSet still applies the OCIRepository: deleting it in an earlier step only starts a fight.
+            raise RevertBlocked("; ".join(errors))
+        kind, group, version, plural, ns, name = _ref(self._rsip)
+        try:
+            self._api.patch_namespaced_custom_object(
+                group=group, version=version, namespace=ns, plural=plural, name=name, body=_UNPROTECT,
+            )
+            self._api.delete_namespaced_custom_object(
+                group=group, version=version, namespace=ns, plural=plural, name=name,
+            )
+        except ApiException as e:
+            errors.append(f"failed to delete {kind} {ns}/{name}: {_api_message(e)}")
         if errors:
             raise MigratorError("; ".join(errors))
+
+
+_RSET_OWNER = "resourceset.fluxcd.controlplane.io"
+
+
+def _refs(rset: dict, oci_repository: dict) -> tuple:
+    r, o = rset["metadata"], oci_repository["metadata"]
+    return r, o, f"ResourceSet {r['namespace']}/{r['name']}", f"OCIRepository {o['namespace']}/{o['name']}"
+
+
+def inventory_problem(rset: dict, oci_repository: dict, live_rset: dict) -> str | None:
+    """The live ResourceSet must list the OCIRepository in its inventory."""
+    _, o, rset_ref, src_ref = _refs(rset, oci_repository)
+    entry = f"{o['namespace']}_{o['name']}_source.toolkit.fluxcd.io_OCIRepository"
+    entries = ((live_rset.get("status") or {}).get("inventory") or {}).get("entries") or []
+    return None if any(e.get("id") == entry for e in entries) else f"{rset_ref} does not manage {src_ref}"
+
+
+def owner_problem(rset: dict, oci_repository: dict, live_source: dict) -> str | None:
+    """flux-operator labels every object it applies with the ResourceSet that owns it."""
+    r, _, rset_ref, src_ref = _refs(rset, oci_repository)
+    labels = (live_source.get("metadata") or {}).get("labels") or {}
+    owner = (labels.get(f"{_RSET_OWNER}/name"), labels.get(f"{_RSET_OWNER}/namespace"))
+    return None if owner == (r["name"], r["namespace"]) else f"{src_ref} is not adopted by {rset_ref}"
 
 
 class MonitorWrappedSource(MigrationStep):
@@ -142,8 +169,8 @@ class MonitorWrappedSource(MigrationStep):
         rsip, rset = wrapped
         self._chain = [
             (rsip, self._exports_tag),
-            (rset, lambda obj: None),
-            (oci_repository, self._serves_tag),
+            (rset, lambda obj: inventory_problem(rset, oci_repository, obj)),
+            (oci_repository, lambda obj: owner_problem(rset, oci_repository, obj) or self._serves_tag(obj)),
             *[(hr, self._not_upgraded(hr)) for hr in helm_releases],
         ]
 
