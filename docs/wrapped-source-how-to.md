@@ -91,3 +91,11 @@ A wrapped source replaces the App CR cordon
 has an active cordon. Wait until it expires, or remove it, then migrate.
 To pause upgrades after the migration, keep the exact version in
 `spec.filter.includeTag`.
+
+## Remove a wrapped source
+
+The RSIP and the ResourceSet carry `giantswarm.io/prevent-deletion`. The
+rendered OCIRepository does not: it is only an output of the ResourceSet.
+Remove the label from the RSIP and the ResourceSet, then delete them. The
+ResourceSet then deletes the OCIRepository. Until a new source exists, the
+HelmRelease has no chart source, but Helm does not uninstall the release.
