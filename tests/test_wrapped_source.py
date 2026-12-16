@@ -246,3 +246,16 @@ class TestWrapsConvertOutput:
         assert {k: v for k, v in rendered["spec"].items() if k != "ref"} == {
             k: v for k, v in source["spec"].items() if k != "ref"
         }
+
+
+def test_kubectl_last_applied_configuration_is_not_copied():
+    docs = wrap_source(
+        _oci_repo(annotations={
+            "kubectl.kubernetes.io/last-applied-configuration": '{"kind":"OCIRepository"}',
+            "custom.io/key": "value",
+        }),
+        None,
+        [],
+    )
+    assert "last-applied-configuration" not in str(docs)
+    assert all(d["metadata"]["annotations"].get("custom.io/key") == "value" for d in docs)
