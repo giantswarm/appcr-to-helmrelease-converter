@@ -81,7 +81,8 @@ the RSIP to the same new value, for example the current time, and commit. The
 RSIP then exports once, outside the window. The converter sends the same
 request for the first export, after flux-operator takes over the new RSIP:
 flux-operator ignores a request that is already in the manifest that creates
-the RSIP.
+the RSIP. After the monitor, the converter removes the two annotations from the
+live RSIP again.
 
 ## Remove the cordon
 
