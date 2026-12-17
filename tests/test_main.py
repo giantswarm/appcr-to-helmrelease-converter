@@ -1,5 +1,6 @@
 from unittest.mock import MagicMock, patch
 
+import pytest
 import yaml
 from click.testing import CliRunner
 from kubernetes.client.exceptions import ApiException
@@ -1495,3 +1496,74 @@ class TestCordonPreflight:
         result = self._run(_cordoned_app("next tuesday"))
         assert result.exit_code == 1
         assert 'cordon-until is "next tuesday"' in result.output
+
+
+class TestScheduleFlag:
+    def _run(self, *extra, app=None, catalog=None):
+        args = ["migrate", "--name", "my-app", "--namespace", "giantswarm", *extra]
+        with patch("fetcher.fetch", return_value=_fetch_result(app=app, catalog=catalog)):
+            return CliRunner().invoke(cli, args)
+
+    def _gitops_docs(self, tmp_path, *schedules):
+        out = tmp_path / "out.yaml"
+        args = ["--dry-run", "--output", str(out)]
+        for schedule in schedules:
+            args += ["--schedule", schedule]
+        result = self._run(*args)
+        assert result.exit_code == 0, result.output
+        return list(yaml.safe_load_all(out.read_text()))
+
+    def test_schedule_writes_the_wrapped_source_for_git(self, tmp_path):
+        docs = self._gitops_docs(tmp_path, "0 8 * * 1-5;8h;Europe/Berlin")
+        assert [d["kind"] for d in docs] == ["ResourceSetInputProvider", "ResourceSet", "HelmRelease"]
+        assert docs[0]["spec"]["schedule"] == [{"cron": "0 8 * * 1-5", "window": "8h", "timeZone": "Europe/Berlin"}]
+        assert docs[0]["spec"]["filter"]["includeTag"] == "^1\\.2\\.3$"
+
+    def test_schedule_time_zone_defaults_to_utc(self, tmp_path):
+        docs = self._gitops_docs(tmp_path, "0 2 * * 6;4h", "0 2 * * 0;4h")
+        assert docs[0]["spec"]["schedule"] == [
+            {"cron": "0 2 * * 6", "window": "4h", "timeZone": "UTC"},
+            {"cron": "0 2 * * 0", "window": "4h", "timeZone": "UTC"},
+        ]
+
+    @pytest.mark.parametrize("schedule", [
+        "0 8 * * 1-5",
+        "0 8 * * 1-5;8h;UTC;extra",
+        "0 8 * *;8h",
+        "0 8 * * 1-5;3m59s",
+        "0 8 * * 1-5;8 hours",
+        "0 8 * * 1-5;8h;Mars/Olympus",
+        "60 8 * * 1-5;8h",
+        "0 24 * * 1-5;8h",
+        "0 8 0 * *;8h",
+        "0 8 * 13 *;8h",
+        "0 8 * * 8;8h",
+        "*/0 8 * * *;8h",
+        "0 17-8 * * *;8h",
+        "0 8 * * FOO;8h",
+        "*/ 8 * * *;8h",
+        "0 8- * * *;8h",
+        "0 8 * * 1-5/;8h",
+    ])
+    def test_bad_schedule_is_a_usage_error(self, schedule):
+        result = self._run("--dry-run", "--schedule", schedule)
+        assert result.exit_code == 2
+        assert "--schedule" in result.output
+        assert schedule in result.output
+
+    def test_schedule_accepts_ranges_lists_steps_and_names(self, tmp_path):
+        result = self._run("--dry-run", "--schedule", "*/15 8-17/2 1,15 JAN-DEC MON-FRI;8h")
+        assert result.exit_code == 0, result.output
+
+    def test_schedule_on_a_helm_repository_app_is_an_error(self):
+        helm_catalog = {**_CATALOG_DICT, "spec": {"repositories": [{"type": "helm", "URL": "https://charts.example.io"}]}}
+        result = self._run("--dry-run", "--schedule", "0 8 * * 1-5;8h", catalog=helm_catalog)
+        assert result.exit_code == 1
+        assert "--schedule needs an OCI catalog" in result.output
+
+    def test_live_run_with_schedule_stops_before_any_change(self):
+        with patch("main._load_client_or_exit") as load_client:
+            result = self._run("--assume-yes", "--schedule", "0 8 * * 1-5;8h")
+        assert result.exit_code == 1
+        assert "--schedule works only with --dry-run" in result.output
+        load_client.assert_not_called()

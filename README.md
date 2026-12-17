@@ -39,6 +39,7 @@ uv run python main.py migrate --name <app-name> --namespace <namespace> --contex
 | `--values-key KIND/NAME=KEY` | Pre-answer the `valuesKey` prompt for a multi-key ConfigMap/Secret (e.g. `ConfigMap/my-cm=values.yaml`). Repeatable. |
 | `--pull-secret NAME` | Name of an existing Secret holding catalog credentials. Emitted as `spec.secretRef` on the generated OCIRepository or HelmRepository. Must be in the App CR's namespace — Flux does not resolve it across namespaces. |
 | `--ignore-app-status` | Migrate even when the App CR is not deployed — its release status isn't `deployed`, or `status.version` differs from `spec.version`. Without it that is a preflight error. Skips only this check; `--assume-yes` does not imply it. |
+| `--schedule CRON;WINDOW[;TZ]` | OCI catalogs only. Wrap the OCIRepository in a Flux Operator ResourceSet and ResourceSetInputProvider, so a version change in git reaches the cluster only inside the schedule window, e.g. `'0 8 * * 1-5;8h;Europe/Berlin'`. The time zone defaults to `UTC`; the window must be a Go duration of at least `4m`. Repeatable. For now it works with `--dry-run` only: the output shows the objects for git (RSIP, ResourceSet, HelmRelease). |
 | `--override-registry-url HOST` | Replace the **host** of the registry URL the converter reads from the Catalog CR — for a mirrored registry the Catalog CR doesn't know about. Bare host, `host:port`, or either with a scheme; a path or empty value is a usage error. Only the host changes — the path and chart name are untouched. |
 
 **Example — preview before committing:**

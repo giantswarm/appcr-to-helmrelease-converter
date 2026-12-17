@@ -239,6 +239,15 @@ def check_cordon(app: dict, catalog: dict) -> list[PreflightIssue]:
     )]
 
 
+def check_schedules(app: dict, catalog: dict, schedules: list) -> list[PreflightIssue]:
+    if not schedules or catalog_has_oci(catalog):
+        return []
+    return [PreflightError(
+        "--schedule needs an OCI catalog: only an OCIRepository can be wrapped in a ResourceSet, "
+        "and this catalog has no OCI repository"
+    )]
+
+
 def check_app_status(app: dict, ignore_app_status: bool = False) -> list[PreflightIssue]:
     status = app.get("status") or {}
     release_status = (status.get("release") or {}).get("status")
@@ -363,6 +372,7 @@ def run_preflight(
     registry_override: str | None = None,
     ignore_app_status: bool = False,
     release_chart=None,
+    schedules: list | None = None,
 ) -> list[PreflightIssue]:
     refs = referenced_configs or {}
     deps = dependency_helm_releases or {}
@@ -374,4 +384,5 @@ def run_preflight(
         + check_pull_secret(app, catalog, pull_secret_name, pull_secret)
         + check_registry_override(app, catalog, registry_override)
         + check_release_chart(app, catalog, release_chart)
+        + check_schedules(app, catalog, schedules or [])
     )
