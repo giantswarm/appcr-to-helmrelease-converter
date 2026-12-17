@@ -28,7 +28,7 @@ from converter.release_chart import (
 )
 from converter.wrapped_source import wrap_source
 from fetcher import FetchError
-from migrator.cleanup import delete_app_and_chart, flux_cleanup_message, verify_migration
+from migrator.cleanup import delete_app_and_chart, flux_cleanup_message, verify_migration, verify_wrapped_source
 from migrator.release_values import (
     RELEASE_VERSION_VALUE,
     find_release_version_in_helm_release,
@@ -37,7 +37,7 @@ from migrator.release_values import (
     remove_release_version,
 )
 from migrator.resume import resume_app_and_chart
-from preflight import PreflightError, run_preflight
+from preflight import PreflightError, check_flux_operator_crds, check_wrappable, run_preflight
 
 
 _SERVER_METADATA_FIELDS = frozenset({
@@ -128,6 +128,27 @@ def _report_step_result(step) -> None:
         click.echo(f"ℹ️  {step.description} — already set, nothing to do.")
     else:
         click.echo(f"✅ {step.description}")
+
+
+def _run_steps_or_exit(runner: migrator.MigrationRunner, steps: list, assume_yes: bool) -> None:
+    for step in steps:
+        try:
+            runner.run(step)
+        except migrator.MigratorError as e:
+            click.echo(f"❌ {e}", err=True)
+            if assume_yes or click.confirm("Revert changes?", default=True):
+                click.echo("Reverting...", err=True)
+                try:
+                    runner.revert_all()
+                except migrator.MigratorError as revert_err:
+                    click.echo(f"❌ revert failed: {revert_err}", err=True)
+                    click.echo("Some changes may need to be reverted manually.", err=True)
+            else:
+                click.echo("Skipping revert. Manual steps required to undo changes.", err=True)
+            for note in runner.revert_notes:
+                click.echo(note, err=True)
+            raise SystemExit(1)
+        _report_step_result(step)
 
 
 def _get_app_or_exit(api, namespace: str, name: str, not_found_message: str) -> dict:
@@ -466,28 +487,11 @@ def migrate_cmd(name, namespace, context, dry_run, output_file, assume_yes, valu
     if wrap:
         wrapped = gitops_docs[:2]
         steps += [
-            migrator.ApplyWrappedSource(api, wrapped),
+            migrator.ApplyWrappedSource(api, wrapped, docs[0]["spec"]["ref"]["tag"]),
             migrator.MonitorWrappedSource(api, wrapped, docs[0], [docs[1]], docs[0]["spec"]["ref"]["tag"]),
         ]
 
-    for step in steps:
-        try:
-            runner.run(step)
-        except migrator.MigratorError as e:
-            click.echo(f"❌ {e}", err=True)
-            if assume_yes or click.confirm("Revert changes?", default=True):
-                click.echo("Reverting...", err=True)
-                try:
-                    runner.revert_all()
-                except migrator.MigratorError as revert_err:
-                    click.echo(f"❌ revert failed: {revert_err}", err=True)
-                    click.echo("Some changes may need to be reverted manually.", err=True)
-            else:
-                click.echo("Skipping revert. Manual steps required to undo changes.", err=True)
-            for note in runner.revert_notes:
-                click.echo(note, err=True)
-            raise SystemExit(1)
-        _report_step_result(step)
+    _run_steps_or_exit(runner, steps, assume_yes)
 
     _section("Clean-up")
     if migrator.is_flux_managed(app):
@@ -629,6 +633,137 @@ def resume_cmd(name, namespace, context):
 
 cli.add_command(resume_cmd, name="resume")
 
+
+_OCI_GVP = {"group": "source.toolkit.fluxcd.io", "version": "v1", "plural": "ocirepositories"}
+_GITOPS_KEY_PREFIXES = ("kustomize.toolkit.fluxcd.io/", "reconcile.fluxcd.io/")
+
+
+def _wrap_input(oci_repository: dict) -> dict:
+    """The live OCIRepository as git would hold it: no server fields, no status, no Flux bookkeeping."""
+    doc = _strip_server_fields({k: v for k, v in oci_repository.items() if k != "status"})
+    meta = dict(doc["metadata"])
+    for key in ("labels", "annotations"):
+        kept = {k: v for k, v in (meta.get(key) or {}).items() if not k.startswith(_GITOPS_KEY_PREFIXES)}
+        if kept:
+            meta[key] = kept
+        else:
+            meta.pop(key, None)
+    return {**doc, "metadata": meta}
+
+
+def _chart_referrers(api: migrator.client.CustomObjectsApi, namespace: str, name: str) -> list:
+    try:
+        items = api.list_namespaced_custom_object(
+            group=migrator._HR_GROUP, version=migrator._HR_VERSION, namespace=namespace,
+            plural=migrator._HR_PLURAL,
+        ).get("items") or []
+    except ApiException as e:
+        click.echo(f"❌ failed to list HelmReleases in {namespace}: {migrator._api_message(e)}", err=True)
+        raise SystemExit(1)
+    return [
+        hr for hr in items
+        if ((ref := (hr.get("spec") or {}).get("chartRef") or {}).get("kind") == "OCIRepository"
+            and ref.get("name") == name and ref.get("namespace", namespace) == namespace)
+    ]
+
+
+@cli.command()
+@click.option("--name", required=True, help="Name of the OCIRepository to wrap.")
+@click.option("--namespace", required=True)
+@click.option("--context", "context", default=None)
+@click.option("--dry-run", is_flag=True, default=False)
+@click.option("--output", "output_file", type=click.Path(writable=True, dir_okay=False), default=None)
+@click.option(
+    "--assume-yes", "-y", "assume_yes", is_flag=True, default=False,
+    help="Auto-confirm the proceed and revert-on-failure prompts.",
+)
+@click.option(
+    "--schedule", "schedules", multiple=True, metavar="CRON;WINDOW[;TZ]", callback=_parse_schedules,
+    help="Apply version changes only in this window, e.g. '0 8 * * 1-5;8h;Europe/Berlin'. Repeatable.",
+)
+@click.option(
+    "--check", "check", is_flag=True, default=False,
+    help="Change nothing: check that the wrapped source is ready and that git no longer holds the OCIRepository.",
+)
+def wrap_source_cmd(name, namespace, context, dry_run, output_file, assume_yes, schedules, check):
+    """Wrap an existing OCIRepository in a ResourceSetInputProvider and a ResourceSet (ADR 0040)."""
+    _section("Fetch")
+    api = _load_client_or_exit(context)
+    try:
+        oci_repository = api.get_namespaced_custom_object(namespace=namespace, name=name, **_OCI_GVP)
+    except ApiException as e:
+        detail = "not found" if e.status == 404 else f"could not be read: {migrator._api_message(e)}"
+        click.echo(f"❌ OCIRepository {namespace}/{name} {detail}", err=True)
+        raise SystemExit(1)
+
+    if check:
+        _section("Verify")
+        failures = verify_wrapped_source(api, oci_repository)
+        for failure in failures:
+            click.echo(f"❌ {failure}", err=True)
+        if failures:
+            raise SystemExit(1)
+        click.echo("✅ Wrapped source verified — the ResourceSet manages the OCIRepository.")
+        return
+
+    referrers = _chart_referrers(api, namespace, name)
+    try:
+        crds = fetcher._fetch_flux_operator_crds()
+    except FetchError as e:
+        click.echo(f"❌ {e}", err=True)
+        raise SystemExit(1)
+    _dump_highlighted(_to_yaml_str([_strip_server_fields(oci_repository)]))
+
+    _section("Preflight checks")
+    errors = check_wrappable(oci_repository, referrers) + check_flux_operator_crds(crds)
+    for issue in errors:
+        click.echo(issue.display(), err=True)
+    if errors:
+        raise SystemExit(1)
+    click.echo("No issues found")
+    tag = oci_repository["status"]["artifact"]["revision"].split("@")[0]
+
+    _section("Generated Flux resources")
+    source = _wrap_input(oci_repository)
+    account = (referrers[0].get("spec") or {}).get("serviceAccountName")
+    wrapped = wrap_source(source, account, schedules)
+    click.echo(
+        f"In your gitops repository, remove OCIRepository {namespace}/{name} and add these objects "
+        f"(the ResourceSet now renders the OCIRepository at {tag}):"
+    )
+    yaml_str = _to_yaml_str(wrapped)
+    _dump_highlighted(yaml_str)
+    if output_file:
+        with open(output_file, "w") as f:
+            f.write(yaml_str)
+        click.echo(f"\n✅ Wrapped source saved to {output_file}!")
+
+    if dry_run:
+        click.echo("\n✅ Dry run complete — halting before the live wrap.")
+        raise SystemExit(0)
+
+    _section("Confirm")
+    if assume_yes:
+        click.echo("Proceeding with the live wrap (--assume-yes).")
+    elif not click.confirm("Proceed with the live wrap?"):
+        raise SystemExit(0)
+
+    _section(f"Wrap {namespace}/{name}")
+    _run_steps_or_exit(migrator.MigrationRunner(), [
+        migrator.DisableFluxReconcileSource(api, oci_repository),
+        migrator.ApplyWrappedSource(api, wrapped, tag, original_source=oci_repository),
+        migrator.MonitorWrappedSource(api, wrapped, source, referrers, tag),
+    ], assume_yes)
+
+    if migrator.is_flux_managed(oci_repository):
+        verify_cmd = f"python main.py wrap-source --name {name} --namespace {namespace} --check"
+        if context:
+            verify_cmd += f" --context {context}"
+        _section("Next steps")
+        click.echo(f"Commit the change above to your gitops repository, let Flux reconcile, then run:\n  {verify_cmd}")
+
+
+cli.add_command(wrap_source_cmd, name="wrap-source")
 
 if __name__ == "__main__":
     cli()

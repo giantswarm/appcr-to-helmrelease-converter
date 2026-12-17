@@ -261,6 +261,10 @@ def check_schedules(
             "--schedule needs an OCI catalog: only an OCIRepository can be wrapped in a ResourceSet, "
             "and this catalog has no OCI repository"
         )]
+    return check_flux_operator_crds(crds)
+
+
+def check_flux_operator_crds(crds: dict) -> list[PreflightIssue]:
     issues: list[PreflightIssue] = [
         PreflightError(f"CRD {name} not found: install Flux Operator on this cluster, a wrapped source needs it")
         for name in (_RSIP_CRD, _RSET_CRD) if name not in crds
@@ -268,6 +272,42 @@ def check_schedules(
     if _RSIP_CRD in crds and "schedule" not in _crd_spec_fields(crds[_RSIP_CRD], "v1"):
         issues.append(PreflightError(
             f"CRD {_RSIP_CRD} has no spec.schedule in version v1: upgrade Flux Operator, a wrapped source needs it"
+        ))
+    return issues
+
+
+def check_wrappable(oci_repository: dict, helm_releases: list) -> list[PreflightIssue]:
+    """An OCIRepository that a wrapped source can adopt without a version change (ADR 0040)."""
+    meta, spec = oci_repository["metadata"], oci_repository.get("spec") or {}
+    source = f"OCIRepository {meta['namespace']}/{meta['name']}"
+    ref = spec.get("ref") or {}
+    issues: list[PreflightIssue] = []
+    if "digest" in ref or not ("tag" in ref or "semver" in ref):
+        issues.append(PreflightError(
+            f"{source} has no ref.tag or ref.semver (ref.digest is not supported): "
+            "a ResourceSetInputProvider selects tags only"
+        ))
+    # The RSIP lists tags with spec.secretRef only; a cloud provider identity would not reach it.
+    if spec.get("provider", "generic") != "generic":
+        issues.append(PreflightError(
+            f'{source} uses provider "{spec["provider"]}": only provider generic can be wrapped'
+        ))
+    if not helm_releases:
+        issues.append(PreflightError(
+            f"no HelmRelease in {meta['namespace']} references {source} in spec.chartRef: nothing to wrap"
+        ))
+    accounts = {(hr.get("spec") or {}).get("serviceAccountName") for hr in helm_releases}
+    if len(accounts) > 1:
+        names = ", ".join(sorted(hr["metadata"]["name"] for hr in helm_releases))
+        issues.append(PreflightError(
+            f"the HelmReleases that reference {source} ({names}) use different serviceAccountName values: "
+            "the ResourceSet can use only one"
+        ))
+    status = oci_repository.get("status") or {}
+    ready = any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions") or [])
+    if not ready or "@" not in (status.get("artifact") or {}).get("revision", ""):
+        issues.append(PreflightError(
+            f"{source} has no ready artifact: the wrap pins the tag it serves now, fix the source first"
         ))
     return issues
 

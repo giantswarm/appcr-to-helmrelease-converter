@@ -184,6 +184,19 @@ Unlike `suspend`, `resume` doesn't check current annotation state before acting 
 
 If the App CR itself isn't found, `resume` exits cleanly with nothing to do. For a remote-cluster app, it resolves the workload-cluster kubeconfig the same way `migrate`/`cleanup`/`suspend` do.
 
+### `wrap-source`
+
+```bash
+uv run python main.py wrap-source --name <oci-repository> --namespace <namespace>
+uv run python main.py wrap-source --name <oci-repository> --namespace <namespace> --check
+```
+
+Wraps an existing OCIRepository in a ResourceSetInputProvider and a ResourceSet, without a change to the HelmReleases that use it. The pinned version is the tag the source serves now; a `ref.semver` source keeps its range. Options: `--context`, `--dry-run`, `--output`, `-y`, `--schedule` (same format as for `migrate`).
+
+Preflight needs `ref.tag` or `ref.semver`, provider `generic`, a ready artifact, and HelmReleases that reference the source with one shared `serviceAccountName`. The live run disables kustomize reconciliation of the OCIRepository, applies the RSIP, waits until it exports the served tag, applies the ResourceSet and monitors the chain. If the RSIP exports another tag, the run removes what it applied and stops, so no version changes.
+
+Then remove the OCIRepository from your gitops repository and add the printed objects. After Flux reconciles, `--check` makes sure that the wrapped source is ready and that the Kustomization no longer holds the OCIRepository. See ADR 0040.
+
 ## What gets generated
 
 Depending on the Catalog type:
