@@ -251,21 +251,23 @@ def _crd_spec_fields(crd: dict, version: str) -> dict:
     return {}
 
 
-def check_schedules(app: dict, catalog: dict, schedules: list, crds: dict) -> list[PreflightIssue]:
-    if not schedules:
+def check_schedules(
+    app: dict, catalog: dict, schedules: list, crds: dict, cluster_chart: bool = False,
+) -> list[PreflightIssue]:
+    if not (schedules or cluster_chart):
         return []
-    if not catalog_has_oci(catalog):
+    if schedules and not catalog_has_oci(catalog):
         return [PreflightError(
             "--schedule needs an OCI catalog: only an OCIRepository can be wrapped in a ResourceSet, "
             "and this catalog has no OCI repository"
         )]
     issues: list[PreflightIssue] = [
-        PreflightError(f"CRD {name} not found: install Flux Operator on this cluster to use --schedule")
+        PreflightError(f"CRD {name} not found: install Flux Operator on this cluster, a wrapped source needs it")
         for name in (_RSIP_CRD, _RSET_CRD) if name not in crds
     ]
     if _RSIP_CRD in crds and "schedule" not in _crd_spec_fields(crds[_RSIP_CRD], "v1"):
         issues.append(PreflightError(
-            f"CRD {_RSIP_CRD} has no spec.schedule in version v1: upgrade Flux Operator to use --schedule"
+            f"CRD {_RSIP_CRD} has no spec.schedule in version v1: upgrade Flux Operator, a wrapped source needs it"
         ))
     return issues
 
@@ -407,5 +409,5 @@ def run_preflight(
         + check_pull_secret(app, catalog, pull_secret_name, pull_secret)
         + check_registry_override(app, catalog, registry_override)
         + check_release_chart(app, catalog, release_chart)
-        + check_schedules(app, catalog, schedules or [], flux_operator_crds or {})
+        + check_schedules(app, catalog, schedules or [], flux_operator_crds or {}, release_chart is not None)
     )

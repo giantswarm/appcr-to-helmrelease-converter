@@ -515,6 +515,19 @@ class TestFetchFluxOperatorCrds:
         result, _ = self._fetch(True, read)
         assert result.flux_operator_crds == {self._RSIP: {"metadata": {"name": self._RSIP}}}
 
+    def test_cluster_chart_app_reads_crds_without_flag(self):
+        ext_api = MagicMock()
+        ext_api.read_custom_resource_definition.return_value.to_dict.return_value = {}
+        api = _mock_api(app_dict=_CLUSTER_APP)
+        api.list_namespaced_custom_object.return_value = {"items": []}
+        with patch("kubernetes.config.load_kube_config"), \
+             patch("kubernetes.client.CustomObjectsApi", return_value=api), \
+             patch("kubernetes.client.CoreV1Api", return_value=_mock_core_api()), \
+             patch("kubernetes.client.ApiextensionsV1Api", return_value=ext_api), \
+             patch("fetcher.oci_tag_exists"):
+            result = fetch("mycluster", "org-acme")
+        assert set(result.flux_operator_crds) == {self._RSIP, self._RSET}
+
     def test_crd_read_error_fails(self):
         def read(name):
             raise ApiException(status=403, reason="Forbidden")
@@ -547,6 +560,7 @@ class TestFetchReleaseChartFacts:
         with patch("kubernetes.config.load_kube_config"), \
              patch("kubernetes.client.CustomObjectsApi", return_value=api), \
              patch("kubernetes.client.CoreV1Api"), \
+             patch("kubernetes.client.ApiextensionsV1Api"), \
              patch("fetcher.oci_tag_exists", return_value=published) as tag_exists:
             result = fetch("mycluster", "org-acme")
         return result, tag_exists
@@ -647,6 +661,7 @@ class TestFetchReleaseChartFacts:
         with patch("kubernetes.config.load_kube_config"), \
              patch("kubernetes.client.CustomObjectsApi", return_value=self._api()), \
              patch("kubernetes.client.CoreV1Api"), \
+             patch("kubernetes.client.ApiextensionsV1Api"), \
              patch("fetcher.oci_tag_exists", side_effect=RegistryError("registry down")):
             result = fetch("mycluster", "org-acme")
         assert result.release_chart.registry_error == "registry down"
@@ -666,6 +681,7 @@ class TestFetchInstallationValuesLocalized:
         with patch("kubernetes.config.load_kube_config"), \
              patch("kubernetes.client.CustomObjectsApi", return_value=api), \
              patch("kubernetes.client.CoreV1Api", return_value=core), \
+             patch("kubernetes.client.ApiextensionsV1Api"), \
              patch("fetcher.oci_tag_exists"):
             return fetch(app["metadata"]["name"], app["metadata"]["namespace"])
 

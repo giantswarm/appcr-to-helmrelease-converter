@@ -488,21 +488,68 @@ def _hr(status="True", reason=None, message=None, suspend=None,
     return hr
 
 
+def _only(hr):
+    """A cluster with only the HelmRelease: the wrapped source kinds are not there."""
+    def get(**kw):
+        if kw["plural"] != "helmreleases":
+            raise ApiException(status=404)
+        return hr
+    return get
+
+
 class TestVerifyMigration:
     def test_pass_returns_empty_list(self):
         api = MagicMock()
-        api.get_namespaced_custom_object.return_value = _hr()
+        api.get_namespaced_custom_object.side_effect = _only(_hr())
         assert verify_migration(api, _APP_NON_FLUX) == []
 
-    def test_makes_exactly_one_api_call(self):
+    def _plain_api(self, source_labels, flux_operator_error=None):
+        """A plain app whose HelmRelease uses an OCIRepository; the Flux Operator APIs may be forbidden."""
+        hr = _hr()
+        hr["spec"]["chartRef"] = {"kind": "OCIRepository", "name": "my-app"}
+        source = {"metadata": {"name": "my-app", "namespace": "giantswarm", "labels": source_labels}}
+
+        def get(**kw):
+            if kw["plural"] == "helmreleases":
+                return hr
+            if kw["plural"] == "ocirepositories":
+                return source
+            raise flux_operator_error or ApiException(status=404)
         api = MagicMock()
-        api.get_namespaced_custom_object.return_value = _hr()
-        verify_migration(api, _APP_NON_FLUX)
-        api.get_namespaced_custom_object.assert_called_once()
-        kwargs = api.get_namespaced_custom_object.call_args.kwargs
-        assert kwargs["namespace"] == "giantswarm"
-        assert kwargs["name"] == "my-app"
-        assert kwargs["plural"] == "helmreleases"
+        api.get_namespaced_custom_object.side_effect = get
+        return api
+
+    def test_plain_app_does_not_read_the_flux_operator_apis(self):
+        api = self._plain_api({}, ApiException(status=403, reason="Forbidden"))
+        assert verify_migration(api, _APP_NON_FLUX) == []
+        calls = [c.kwargs for c in api.get_namespaced_custom_object.call_args_list]
+        assert [c["plural"] for c in calls] == ["helmreleases", "ocirepositories"]
+        assert {(c["namespace"], c["name"]) for c in calls} == {("giantswarm", "my-app")}
+
+    def test_wrapped_plain_app_checks_the_wrapped_source(self):
+        api = self._plain_api({"resourceset.fluxcd.controlplane.io/name": "my-app"},
+                              ApiException(status=403, reason="Forbidden"))
+        assert verify_migration(api, _APP_NON_FLUX) == [
+            "failed to fetch ResourceSetInputProvider giantswarm/my-app: Forbidden",
+            "failed to fetch ResourceSet giantswarm/my-app: Forbidden",
+        ]
+
+    def test_source_read_error_fails(self):
+        api = self._plain_api({})
+        get = api.get_namespaced_custom_object.side_effect
+
+        def get_(**kw):
+            if kw["plural"] == "ocirepositories":
+                raise ApiException(status=500, reason="boom")
+            return get(**kw)
+        api.get_namespaced_custom_object.side_effect = get_
+        assert verify_migration(api, _APP_NON_FLUX) == ["failed to fetch OCIRepository giantswarm/my-app: boom"]
+
+    def test_missing_source_is_not_a_wrap(self):
+        api = self._plain_api({})
+        api.get_namespaced_custom_object.side_effect = _only(api.get_namespaced_custom_object.side_effect(
+            plural="helmreleases"))
+        assert verify_migration(api, _APP_NON_FLUX) == []
 
     def test_helm_release_not_found(self):
         api = MagicMock()
@@ -559,7 +606,7 @@ class TestVerifyMigration:
 
     def test_generation_fields_absent_passes(self):
         api = MagicMock()
-        api.get_namespaced_custom_object.return_value = _hr(generation=None, observed_generation=None)
+        api.get_namespaced_custom_object.side_effect = _only(_hr(generation=None, observed_generation=None))
         assert verify_migration(api, _APP_NON_FLUX) == []
 
     def test_flux_managed_app_whose_hr_lacks_kustomize_labels(self):
@@ -578,22 +625,22 @@ class TestVerifyMigration:
 
     def test_non_flux_app_skips_checks_5_and_6(self):
         api = MagicMock()
-        api.get_namespaced_custom_object.return_value = _hr(flux_labels=False)
+        api.get_namespaced_custom_object.side_effect = _only(_hr(flux_labels=False))
         # HR lacks kustomize labels and App lacks reconcile-disabled — would fail checks 5/6
         # if they applied, but this App CR is not Flux-managed so they're skipped.
         assert verify_migration(api, _APP_NON_FLUX) == []
 
     def test_flux_managed_app_all_checks_pass(self):
         api = MagicMock()
-        api.get_namespaced_custom_object.return_value = _hr(flux_labels=True)
+        api.get_namespaced_custom_object.side_effect = _only(_hr(flux_labels=True))
         assert verify_migration(api, _APP_FLUX_MANAGED_RECONCILE_DISABLED) == []
 
     def test_multiple_failures_returned_together(self):
         api = MagicMock()
-        api.get_namespaced_custom_object.return_value = _hr(
+        api.get_namespaced_custom_object.side_effect = [_hr(
             status="False", reason="Failed", suspend=True, generation=5, observed_generation=3,
             flux_labels=False,
-        )
+        ), ApiException(status=404), ApiException(status=404)]
         result = verify_migration(api, _APP_FLUX_MANAGED_RECONCILE_DISABLED)
         # Ready, suspend, generation, and gitops-adoption (check 5) all fail;
         # check 6 passes since reconcile is disabled.

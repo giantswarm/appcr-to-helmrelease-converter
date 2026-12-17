@@ -117,9 +117,10 @@ Phase two of the migration: run once the converted resources have been committed
 4. The HelmRelease's observed generation matches its current generation (not describing a stale revision)
 5. _(Flux-managed App CRs only)_ The HelmRelease carries Flux's kustomize labels — proof gitops has adopted it
 6. _(Flux-managed App CRs only)_ The App CR has Flux reconciliation disabled — proof Flux won't recreate it once deleted
-7. _(Flux-managed Cluster chart apps only)_ No live ConfigMap or Secret behind the HelmRelease's `valuesFrom` still sets `global.release.version` — remove it from your gitops repository alongside the App CR
+7. The RSIP and the ResourceSet named like the app are `Ready` and, for Flux-managed App CRs, carry Flux's kustomize labels. For a Cluster chart app they must exist; for other apps the check runs only when they exist (ADR 0039)
+8. _(Flux-managed Cluster chart apps only)_ No live ConfigMap or Secret behind the HelmRelease's `valuesFrom` still sets `global.release.version` — remove it from your gitops repository alongside the App CR
 
-For a non-Flux-managed Cluster chart app, check 7 becomes an action instead: the deletion prompt also removes `global.release.version` from the live values sources, and `--dry-run` only lists them. **`-y` confirms that removal too, so `cleanup -y` writes to your ConfigMaps and Secrets without asking.** The YAML under that key is rewritten, so its comments are lost.
+For a non-Flux-managed Cluster chart app, check 8 becomes an action instead: the deletion prompt also removes `global.release.version` from the live values sources, and `--dry-run` only lists them. **`-y` confirms that removal too, so `cleanup -y` writes to your ConfigMaps and Secrets without asking.** The YAML under that key is rewritten, so its comments are lost.
 
 For every Cluster chart app, Flux-managed or not, `cleanup` also fails when the live HelmRelease itself sets `global.release.version`, either inline in `spec.values` or through a `valuesFrom` entry with `targetPath: global.release.version`. The converter never emits either, so they come from editing the HelmRelease after migrating. Remove them from the HelmRelease (in your gitops repository if Flux manages it) and re-run.
 
@@ -205,9 +206,11 @@ Preflight resolves the Release chart and stops with an error when any step fails
 3. `release-<provider>:<version>` must be published in public `gsoci.azurecr.io/charts/giantswarm` — checked there regardless of `--override-registry-url`, which still applies to the generated URL. If the registry can't be reached, that is reported as a preflight error alongside any other finding.
 4. The Catalog CR must have an OCI repository, and it must be `gsoci.azurecr.io/charts/giantswarm` — the registry the check in step 3 looks at. For a mirror, use `--override-registry-url`.
 
-The generated HelmRelease and OCIRepository carry `giantswarm.io/prevent-deletion: "true"`, so the platform refuses to delete them — a reverted gitops PR or a stray `kubectl delete` cannot uninstall the cluster. To delete one on purpose, suspend the HelmRelease and remove the label first (`kubectl label <kind> <name> giantswarm.io/prevent-deletion-`); `migrate`'s own revert does this for you (ADR 0034). The HelmRelease also has no install retries: a retried install uninstalls the release first, which would delete the cluster (ADR 0035).
+A Cluster chart app always gets a wrapped source, with or without `--schedule`: an RSIP and a ResourceSet render its OCIRepository, pinned to the release version. Preflight therefore needs the Flux Operator CRDs (ADR 0039).
 
-`cleanup` removes the label from the App CR before deleting it, as the platform would otherwise refuse the delete. The HelmRelease and the OCIRepository keep theirs.
+The generated HelmRelease, RSIP and ResourceSet carry `giantswarm.io/prevent-deletion: "true"`, so the platform refuses to delete them — a reverted gitops PR or a stray `kubectl delete` cannot uninstall the cluster. To delete one on purpose, suspend the HelmRelease and remove the label first (`kubectl label <kind> <name> giantswarm.io/prevent-deletion-`); `migrate`'s own revert does this for you (ADR 0034). The OCIRepository does not carry the label: it is only an output of the ResourceSet, which deletes it together with the RSIP and the ResourceSet (ADR 0038). The HelmRelease also has no install retries: a retried install uninstalls the release first, which would delete the cluster (ADR 0035).
+
+`cleanup` removes the label from the App CR before deleting it, as the platform would otherwise refuse the delete. The HelmRelease, the OCIRepository, the RSIP and the ResourceSet keep theirs.
 
 The installation-wide `cluster-app-installation-values` ConfigMap, which Cluster chart App CRs take from `giantswarm` through `extraConfigs`, is read from the copy Kyverno keeps in the app's own `org-*` namespace, and emitted as a same-namespace `valuesFrom` entry — Flux cannot read values across namespaces. The copy must exist.
 

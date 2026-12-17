@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `migrate` refuses an App CR with an active `app-operator.giantswarm.io/cordon-until`; a wrapped source replaces the cordon.
+- `migrate` always wraps the source of a cluster chart app, and `cleanup` checks its wrapped source.
 
 ### Fixed
 
