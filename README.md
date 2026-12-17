@@ -48,6 +48,8 @@ uv run python main.py migrate --name <app-name> --namespace <namespace> --contex
 uv run python main.py migrate --name loki --namespace monitoring --dry-run --output loki-flux.yaml
 ```
 
+For a complete example of a Cluster chart migration, with the input, the dry-run output and the objects after the migration, see [docs/examples/cluster-chart-migration.md](docs/examples/cluster-chart-migration.md).
+
 **Example — live migration:**
 
 ```bash
@@ -197,6 +199,8 @@ Preflight needs `ref.tag` or `ref.semver`, provider `generic`, a ready artifact,
 
 Then remove the OCIRepository from your gitops repository and add the printed objects. After Flux reconciles, `--check` makes sure that the wrapped source is ready and that the Kustomization no longer holds the OCIRepository. See ADR 0040.
 
+To change the version range or the schedule windows of a wrapped source later, see [docs/wrapped-source-how-to.md](docs/wrapped-source-how-to.md).
+
 ## What gets generated
 
 Depending on the Catalog type:
@@ -223,7 +227,7 @@ A Cluster chart app always gets a wrapped source, with or without `--schedule`: 
 
 The generated HelmRelease, RSIP and ResourceSet carry `giantswarm.io/prevent-deletion: "true"`, so the platform refuses to delete them — a reverted gitops PR or a stray `kubectl delete` cannot uninstall the cluster. To delete one on purpose, suspend the HelmRelease and remove the label first (`kubectl label <kind> <name> giantswarm.io/prevent-deletion-`); `migrate`'s own revert does this for you (ADR 0034). The OCIRepository does not carry the label: it is only an output of the ResourceSet, which deletes it together with the RSIP and the ResourceSet (ADR 0038). The HelmRelease also has no install retries: a retried install uninstalls the release first, which would delete the cluster (ADR 0035).
 
-`cleanup` removes the label from the App CR before deleting it, as the platform would otherwise refuse the delete. The HelmRelease, the OCIRepository, the RSIP and the ResourceSet keep theirs.
+`cleanup` removes the label from the App CR before deleting it, as the platform would otherwise refuse the delete. The HelmRelease, the RSIP and the ResourceSet keep theirs.
 
 The installation-wide `cluster-app-installation-values` ConfigMap, which Cluster chart App CRs take from `giantswarm` through `extraConfigs`, is read from the copy Kyverno keeps in the app's own `org-*` namespace, and emitted as a same-namespace `valuesFrom` entry — Flux cannot read values across namespaces. The copy must exist.
 

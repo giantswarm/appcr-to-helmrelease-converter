@@ -132,12 +132,25 @@ _Avoid_: installation ConfigMap, cluster values
 The **Conversion** special case that, for an **App CR** whose chart is a **Cluster chart**, emits the **Release chart** in its place. Only the chart name and version change — plus a chart-name label (`app.kubernetes.io/name` or `app`) whose value is the **Cluster chart** name, which follows the chart; every other part of the converted resources stays identical to an ordinary **Conversion**, so Flux adopts the existing Helm release.
 _Avoid_: chart swap, cluster special case
 
+**Wrapped source**:
+The `ResourceSetInputProvider` (RSIP) and `ResourceSet` pair, both named like the app, that renders the app's **OCIRepository** at the version the RSIP selects. A version change reaches the cluster only inside a **Schedule window**, if the RSIP has one. The app's **HelmRelease** stays outside it. See ADRs 0037–0040.
+_Avoid_: Scheduled source, version gate, wrapper
+
+**Schedule window**:
+A `{cron, timeZone, window}` entry of the RSIP `spec.schedule` of a **Wrapped source**. The RSIP exports a new version only inside a window; with no window the RSIP polls every `reconcileEvery`.
+_Avoid_: Maintenance window (the customer agreement, not the object field)
+
+**Cordon**:
+The **App CR** annotations `app-operator.giantswarm.io/cordon-until` (RFC3339) and `cordon-reason`, which pause app-operator for the **App CR** until that time. A pause, not a scheduled upgrade: it selects no version. A **Live migration** stops on an active cordon; a **Wrapped source** replaces it.
+_Avoid_: Freeze, scheduled upgrade
+
 ## Relationships
 
 - One **App CR** + one **Catalog CR** produce one **HelmRelease** plus either one **OCIRepository** (`type: oci`) or one **HelmRepository** (`type: helm`)
 - A **HelmRelease** references its chart source via `spec.chartRef` (OCIRepository) or `spec.chart.spec.sourceRef` (HelmRepository)
 - **valuesFrom** entries are derived from `spec.extraConfigs`, `spec.config`, and `spec.userConfig` on the **App CR**, merged in ascending **priority** order
 - A **live migration** wraps a **conversion**: suspension → apply converted resources → monitor
+- A **Wrapped source** renders the **OCIRepository** that a **HelmRelease** references; `wrap-source` adds one to an existing **OCIRepository**
 - **app-operator** translates an **App CR** into a **Chart CR** by resolving the **Catalog CR**; **chart-operator** reconciles the **Chart CR** into a Helm release
 - `spec.catalog` on an **App CR** is the name of a **Catalog CR** on the MC; the **Catalog CR**'s `spec.repositories[].type` (`oci` or `helm`) determines which Flux source resource the **Conversion** produces
 - A **Fetch** pulls an **App CR** and its **Catalog CR** from the MC and hands both dicts to the **Resolver** and then the **Conversion**
