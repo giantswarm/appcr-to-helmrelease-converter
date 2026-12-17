@@ -1463,3 +1463,35 @@ class TestInstallationValuesLocalized:
     def test_no_notice_without_entry(self):
         result = self._run(_CLUSTER_APP, {})
         assert "read from its copy" not in result.output
+
+
+def _cordoned_app(until):
+    meta = {**_APP_DICT["metadata"], "annotations": {"app-operator.giantswarm.io/cordon-until": until}}
+    return {**_APP_DICT, "metadata": meta}
+
+
+class TestCordonPreflight:
+    def _run(self, app):
+        with patch("fetcher.fetch", return_value=_fetch_result(app=app)):
+            return CliRunner().invoke(cli, ["migrate", "--name", "my-app", "--namespace", "giantswarm", "--dry-run"])
+
+    def test_active_cordon_is_an_error(self):
+        result = self._run(_cordoned_app("2999-01-01T00:00:00Z"))
+        assert result.exit_code == 1
+        assert "cordon-until" in result.output
+
+    def test_expired_cordon_migrates(self):
+        result = self._run(_cordoned_app("2020-01-01T00:00:00Z"))
+        assert result.exit_code == 0
+        assert "No issues found" in result.output
+
+    def test_non_rfc3339_cordon_blocks_migration(self):
+        until = "20200101T010000+0000"
+        result = self._run(_cordoned_app(until))
+        assert result.exit_code == 1
+        assert "not an RFC3339 time" in result.output
+
+    def test_unparseable_cordon_is_an_error(self):
+        result = self._run(_cordoned_app("next tuesday"))
+        assert result.exit_code == 1
+        assert 'cordon-until is "next tuesday"' in result.output

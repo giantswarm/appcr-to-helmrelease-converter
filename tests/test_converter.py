@@ -102,6 +102,19 @@ class TestConvert:
         })
         assert "annotations" not in convert(app, MINIMAL_CATALOG)[1]["metadata"]
 
+    def test_cordon_annotations_removed_from_every_object(self):
+        app = _app_dict(annotations={
+            "app-operator.giantswarm.io/cordon-until": "2020-01-01T00:00:00Z",
+            "app-operator.giantswarm.io/cordon-reason": "maintenance",
+        })
+        assert all("annotations" not in doc["metadata"] for doc in convert(app, MINIMAL_CATALOG))
+
+    def test_kubectl_last_applied_configuration_removed_from_every_object(self):
+        app = _app_dict(annotations={
+            "kubectl.kubernetes.io/last-applied-configuration": '{"kind":"App"}',
+        })
+        assert all("annotations" not in doc["metadata"] for doc in convert(app, MINIMAL_CATALOG))
+
     def test_mixed_annotations_only_blocklisted_ones_removed(self):
         app = _app_dict(annotations={
             "keep.me/key": "val",
