@@ -11,6 +11,8 @@ from . import MigrationStep, MigratorError, _api_message, _HR_GROUP, _HR_VERSION
 _SOURCE_META = {
     "OCIRepository": ("source.toolkit.fluxcd.io", "v1", "ocirepositories"),
     "HelmRepository": ("source.toolkit.fluxcd.io", "v1", "helmrepositories"),
+    "ResourceSetInputProvider": ("fluxcd.controlplane.io", "v1", "resourcesetinputproviders"),
+    "ResourceSet": ("fluxcd.controlplane.io", "v1", "resourcesets"),
 }
 _FIELD_MANAGER = "appcr-to-helmrelease-converter"
 # Merge-patch fragment that clears the label the converter stamps on Cluster chart

@@ -49,6 +49,7 @@ class FetchResult:
     dependency_helm_releases: dict = field(default_factory=dict)
     pull_secret: dict | None = None
     release_chart: ReleaseChartFacts | None = None
+    flux_operator_crds: dict = field(default_factory=dict)
 
 
 def _api_message(e: ApiException) -> str:
@@ -58,8 +59,26 @@ def _api_message(e: ApiException) -> str:
         return e.reason or str(e.status)
 
 
+FLUX_OPERATOR_CRDS = ("resourcesetinputproviders.fluxcd.controlplane.io", "resourcesets.fluxcd.controlplane.io")
+
+
+def _fetch_flux_operator_crds() -> dict:
+    """The Flux Operator CRDs a wrapped source needs, by name; a missing CRD is left out."""
+    ext_api = client.ApiextensionsV1Api()
+    crds = {}
+    for name in FLUX_OPERATOR_CRDS:
+        try:
+            crd = ext_api.read_custom_resource_definition(name)
+            crds[name] = ext_api.api_client.sanitize_for_serialization(crd)
+        except ApiException as e:
+            if e.status != 404:
+                raise FetchError(f"failed to fetch CRD {name}: {_api_message(e)}") from e
+    return crds
+
+
 def fetch(
-    name: str, namespace: str, context: str | None = None, pull_secret: str | None = None
+    name: str, namespace: str, context: str | None = None, pull_secret: str | None = None,
+    flux_operator_crds: bool = False,
 ) -> FetchResult:
     try:
         config.load_kube_config(context=context)
@@ -119,6 +138,7 @@ def fetch(
         dependency_helm_releases=dependency_helm_releases,
         pull_secret=pull_secret_obj,
         release_chart=release_chart,
+        flux_operator_crds=_fetch_flux_operator_crds() if flux_operator_crds else {},
     )
 
 

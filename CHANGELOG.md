@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Add `migrate --schedule 'CRON;WINDOW[;TZ]'`: it writes a wrapped source (a ResourceSetInputProvider and a ResourceSet that render the OCIRepository) for git, so version changes apply only inside the schedule windows.
+- A live `migrate --schedule` applies and monitors the wrapped source, and reverts it when a later step fails.
 
 ### Changed
 
@@ -18,3 +19,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Block migration when the cordon expiry is not an RFC3339 timestamp.
+- Recognize schedule support in Flux Operator CRDs returned by Kubernetes.
