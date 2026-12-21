@@ -24,3 +24,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Block migration when the cordon expiry is not an RFC3339 timestamp.
 - Recognize schedule support in Flux Operator CRDs returned by Kubernetes.
 - Preserve existing wrappers and restore the original version range on rollback.
+
+[Unreleased]: https://github.com/giantswarm/appcr-to-helmrelease-converter/tree/main
