@@ -81,10 +81,6 @@ def _request_first_export(api: client.CustomObjectsApi, rsip: dict) -> None:
     raise MigratorError(f"timed out waiting for flux-operator to take over {kind} {ns}/{name}")
 
 
-def _pinned_filter(tag: str) -> dict:
-    return {**pinned_tag_filter(tag), "limit": 1}
-
-
 def _exports_tag(tag: str, obj: dict) -> str | None:
     exported = [i.get("tag") for i in (obj.get("status") or {}).get("exportedInputs") or []]
     if exported == [tag]:
@@ -139,7 +135,7 @@ class ApplyWrappedSource(MigrationStep):
         # The forced first export ignores the schedule: it may only select the served tag.
         # MonitorWrappedSource restores the range after the adoption.
         pinned = copy.deepcopy(self._rsip)
-        pinned["spec"]["filter"] = _pinned_filter(self._tag)
+        pinned["spec"]["filter"] = dict(pinned_tag_filter(self._tag))
         self._rsip_uid = self._create(pinned)
         try:
             _request_first_export(self._api, self._rsip)
@@ -291,9 +287,10 @@ class MonitorWrappedSource(MigrationStep):
         for doc, check in self._chain:
             _wait_for(self._api, doc, check)
         final = dict(self._rsip["spec"]["filter"])
-        pinned = _pinned_filter(self._tag)
+        pinned = dict(pinned_tag_filter(self._tag))
         if final != pinned:
-            # A spec change is no force request: the range waits for the next schedule window.
+            # A spec change is no force request: outside a window, the range waits for the next one.
+            # None deletes a pinned key that the range does not have (JSON merge patch).
             restore = {**dict.fromkeys(pinned), **final}
             self._tidy(self._rsip, {"spec": {"filter": restore}}, "the export pin; set spec.filter as in the generated YAML")
         # The source is only an output now: the ResourceSet must be able to delete it.

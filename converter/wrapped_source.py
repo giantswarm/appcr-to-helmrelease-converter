@@ -56,6 +56,7 @@ def pinned_tag_filter(tag: str) -> OrderedDict:
     if _SEMVER.fullmatch(tag):
         version_filter["semver"] = ">=0.0.0-0" if "-" in tag.split("+", 1)[0] else ">=0.0.0"
     version_filter["includeTag"] = "^" + re.sub(r"[^0-9A-Za-z_-]", lambda m: "\\" + m.group(), tag) + "$"
+    version_filter["limit"] = 1
     return version_filter
 
 
@@ -73,9 +74,9 @@ def wrap_source(
         version_filter = OrderedDict([("semver", ref["semver"])])
         if "semverFilter" in ref:
             version_filter["includeTag"] = ref["semverFilter"]
+        version_filter["limit"] = 1
     else:
         version_filter = pinned_tag_filter(ref["tag"])
-    version_filter["limit"] = 1
     rsip_spec = OrderedDict(
         [
             ("type", "OCIArtifactTag"),

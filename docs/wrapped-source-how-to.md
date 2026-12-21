@@ -14,8 +14,11 @@ running tag before the ResourceSet takes over (ADRs 0037–0040).
 - `wrap-source` preserves an existing `ref.semver` range and its tag filter.
   The live wrap first creates the RSIP pinned to the tag that the source
   serves, because the forced first export ignores the schedule. After the
-  monitor, it sets the range on the RSIP. The new range waits for the next
-  schedule window.
+  monitor, it sets the range on the RSIP. Outside a schedule window, the new
+  range waits for the next window. Inside a window, or without a schedule,
+  the RSIP can export a newer matching tag at once.
+  If the converter cannot set the range, it shows a warning and the RSIP stays
+  pinned: set `spec.filter` as in the generated YAML.
   With `1.x` and no schedule, the source continues to follow new matching
   releases. To pin it, set `spec.filter.includeTag` on the RSIP in your GitOps
   repository to the exact running version, for example `^1\.2\.3$`.
