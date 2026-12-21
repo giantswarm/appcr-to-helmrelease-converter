@@ -422,7 +422,12 @@ class TestWrapSourceLive:
         }
         [restore] = [c.kwargs for c in api.patch_namespaced_custom_object.call_args_list
                      if "spec" in c.kwargs["body"] and c.kwargs["plural"] == "resourcesetinputproviders"]
-        assert restore["body"] == {"spec": {"filter": restored}}
+        # One merge patch: no state combines the range with a pending force request.
+        assert restore["body"] == {
+            "metadata": {"annotations": {
+                "reconcile.fluxcd.io/requestedAt": None, "reconcile.fluxcd.io/forceAt": None}},
+            "spec": {"filter": restored},
+        }
 
     def test_failed_restore_keeps_the_pin_and_warns(self):
         api = _api(_oci(ref={"semver": "1.x"}))
@@ -434,7 +439,7 @@ class TestWrapSourceLive:
         api.patch_namespaced_custom_object.side_effect = patch_object
         result, _ = _run(api, ["-y"])
         assert result.exit_code == 0, result.output
-        assert "could not remove the export pin" in result.output
+        assert "could not remove the export pin and the export request annotations" in result.output
         assert "set spec.filter as in the generated YAML" in result.output
         assert not api.delete_namespaced_custom_object.called
 
