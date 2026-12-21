@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `migrate` refuses an App CR with an active `app-operator.giantswarm.io/cordon-until`; a wrapped source replaces the cordon.
 - `migrate` always wraps the source of a cluster chart app, and `cleanup` checks its wrapped source.
+- A live wrap of a `ref.semver` source first exports only the served tag, and sets the range after the monitor, so a tag pushed during the wrap is not installed outside the schedule.
 
 ### Fixed
 
