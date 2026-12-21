@@ -12,6 +12,10 @@ running tag before the ResourceSet takes over (ADRs 0037–0040).
   A tag that is not a semantic version, for example `latest`, gets no
   `semver`: a range would drop it.
 - `wrap-source` preserves an existing `ref.semver` range and its tag filter.
+  The live wrap first creates the RSIP pinned to the tag that the source
+  serves, because the forced first export ignores the schedule. After the
+  monitor, it sets the range on the RSIP. The new range waits for the next
+  schedule window.
   With `1.x` and no schedule, the source continues to follow new matching
   releases. To pin it, set `spec.filter.includeTag` on the RSIP in your GitOps
   repository to the exact running version, for example `^1\.2\.3$`.

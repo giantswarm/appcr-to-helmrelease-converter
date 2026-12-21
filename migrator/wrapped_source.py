@@ -1,3 +1,4 @@
+import copy
 import time
 from datetime import datetime, timezone
 
@@ -6,6 +7,7 @@ from kubernetes import client
 from kubernetes.client.exceptions import ApiException
 
 from converter.release_chart import PREVENT_DELETION_LABEL
+from converter.wrapped_source import pinned_tag_filter
 
 from . import (
     _HR_GROUP,
@@ -79,6 +81,10 @@ def _request_first_export(api: client.CustomObjectsApi, rsip: dict) -> None:
     raise MigratorError(f"timed out waiting for flux-operator to take over {kind} {ns}/{name}")
 
 
+def _pinned_filter(tag: str) -> dict:
+    return {**pinned_tag_filter(tag), "limit": 1}
+
+
 def _exports_tag(tag: str, obj: dict) -> str | None:
     exported = [i.get("tag") for i in (obj.get("status") or {}).get("exportedInputs") or []]
     if exported == [tag]:
@@ -130,7 +136,11 @@ class ApplyWrappedSource(MigrationStep):
         return created["metadata"]["uid"]
 
     def apply(self) -> None:
-        self._rsip_uid = self._create(self._rsip)
+        # The forced first export ignores the schedule: it may only select the served tag.
+        # MonitorWrappedSource restores the range after the adoption.
+        pinned = copy.deepcopy(self._rsip)
+        pinned["spec"]["filter"] = _pinned_filter(self._tag)
+        self._rsip_uid = self._create(pinned)
         try:
             _request_first_export(self._api, self._rsip)
             _wait_for(self._api, self._rsip, lambda obj: _exports_tag(self._tag, obj))
@@ -280,6 +290,12 @@ class MonitorWrappedSource(MigrationStep):
     def apply(self) -> None:
         for doc, check in self._chain:
             _wait_for(self._api, doc, check)
+        final = dict(self._rsip["spec"]["filter"])
+        pinned = _pinned_filter(self._tag)
+        if final != pinned:
+            # A spec change is no force request: the range waits for the next schedule window.
+            restore = {**dict.fromkeys(pinned), **final}
+            self._tidy(self._rsip, {"spec": {"filter": restore}}, "the export pin; set spec.filter as in the generated YAML")
         # The source is only an output now: the ResourceSet must be able to delete it.
         self._tidy(self._oci_repository, _UNPROTECT, f"the {PREVENT_DELETION_LABEL} label")
         # flux-operator handled the one-time request; the annotations only stay as noise.

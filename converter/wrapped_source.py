@@ -44,7 +44,7 @@ _SEMVER = re.compile(
 )
 
 
-def _pinned_tag_filter(tag: str) -> OrderedDict:
+def pinned_tag_filter(tag: str) -> OrderedDict:
     """includeTag locks the tag; a wider regex in git later allows upgrades.
 
     semver selects nothing here: it makes flux-operator sort by version, not
@@ -74,7 +74,7 @@ def wrap_source(
         if "semverFilter" in ref:
             version_filter["includeTag"] = ref["semverFilter"]
     else:
-        version_filter = _pinned_tag_filter(ref["tag"])
+        version_filter = pinned_tag_filter(ref["tag"])
     version_filter["limit"] = 1
     rsip_spec = OrderedDict(
         [

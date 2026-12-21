@@ -133,7 +133,7 @@ def _is_export_request(c) -> bool:
 def _state_patches(api):
     """Patches that change state; the export request of the RSIP and its removal are not."""
     return [c for c in api.patch_namespaced_custom_object.call_args_list
-            if "reconcile.fluxcd.io/forceAt" not in c.kwargs["body"]["metadata"].get("annotations", {})]
+            if "reconcile.fluxcd.io/forceAt" not in c.kwargs["body"].get("metadata", {}).get("annotations", {})]
 
 
 def _applied_kinds(create):
@@ -398,6 +398,28 @@ class TestWrapSourceLive:
             assert "failed to restore OCIRepository" in result.output
         elif failure:
             assert "failed to delete ResourceSetInputProvider" in result.output
+
+    @pytest.mark.parametrize("ref, restored", [
+        ({"semver": "1.x", "semverFilter": "^1"}, {"semver": "1.x", "includeTag": "^1", "limit": 1}),
+        ({"semver": "1.x"}, {"semver": "1.x", "includeTag": None, "limit": 1}),
+    ])
+    def test_semver_source_exports_the_served_tag_first(self, ref, restored):
+        # A tag pushed after preflight must not reach the cluster through the forced first export.
+        api = _api(_oci(ref=ref))
+        result, create = _run(api, ["-y"])
+        assert result.exit_code == 0, result.output
+        assert create.call_args_list[0].kwargs["body"]["spec"]["filter"] == {
+            "semver": ">=0.0.0", "includeTag": "^1\\.2\\.3$", "limit": 1,
+        }
+        [restore] = [c.kwargs for c in api.patch_namespaced_custom_object.call_args_list
+                     if "spec" in c.kwargs["body"] and c.kwargs["plural"] == "resourcesetinputproviders"]
+        assert restore["body"] == {"spec": {"filter": restored}}
+
+    def test_tag_source_needs_no_restore(self):
+        api = _api()
+        result, _ = _run(api, ["-y"])
+        assert result.exit_code == 0, result.output
+        assert not [c for c in api.patch_namespaced_custom_object.call_args_list if "spec" in c.kwargs["body"]]
 
     def test_source_outside_gitops_skips_the_reconcile_label(self):
         oci = _oci()
