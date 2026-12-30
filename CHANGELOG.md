@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-21
+
 ### Added
 
 - Add `migrate --schedule 'CRON;WINDOW[;TZ]'`: it writes a wrapped source (a ResourceSetInputProvider and a ResourceSet that render the OCIRepository) for git, so version changes apply only inside the schedule windows.
@@ -25,4 +27,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Recognize schedule support in Flux Operator CRDs returned by Kubernetes.
 - Preserve existing wrappers and restore the original version range on rollback.
 
-[Unreleased]: https://github.com/giantswarm/appcr-to-helmrelease-converter/tree/main
+[Unreleased]: https://github.com/giantswarm/appcr-to-helmrelease-converter/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/giantswarm/appcr-to-helmrelease-converter/releases/tag/v0.1.0
